@@ -146,6 +146,10 @@ Then ask questions in plain words. Examples:
 
 ## Run the server in a container
 
+Only the HTTP mode needs a token.
+
+The local setup (stdio) needs no token: the client starts the server and talks to it through a pipe.
+
 The `Dockerfile` makes an image that serves MCP over HTTP on port 8080. One container serves one
 profile. For two profiles, run two containers with different ports and different tokens.
 
