@@ -278,7 +278,10 @@ inside the tools:
   the same node waits until the first call ends. Thus heavy reads do not pile up on a node. Calls
   for different nodes run at the same time.
 - **Limited answers.** Each tool limits its answer: the entries, the lines, the rules, the items,
-  and the file size.
+  and the file size. Some limits apply where the data is, so less data comes to the server:
+  `node_journal` reads only the newest `max_entries` entries (`journalctl -n`), `k8s_list` asks the
+  API for `max_items + 1` objects (`limit`), and the API sends at most 1 MiB of a pod log
+  (`limitBytes`). `node_file` reads at most 65537 bytes (`head -c`).
 - **Only the public API.** ktest-mcp uses only the public API of ktest-api. A test fails if the
   code imports a private part.
 

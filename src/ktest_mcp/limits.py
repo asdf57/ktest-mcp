@@ -13,6 +13,7 @@ MAX_ENTRIES = 1000
 MAX_LINES = 2000
 MAX_LOG_BYTES = 200_000_000  # ci_build_log stops reading a build log after this many bytes
 MAX_ITEMS = 500
+MAX_LOG_BYTES_POD = 1 << 20  # k8s_logs: the API sends at most this many bytes of a pod log
 MAX_REPLICAS = 10  # the most replicas that k8s_scale sets
 
 

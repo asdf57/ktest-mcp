@@ -13,7 +13,16 @@ from mcp.server.mcpserver.exceptions import ToolError
 from ktest_api import Error, Event, JSONError, Node, Platform, RestartKind, Table, concourse
 
 from .files import FILE_LIMIT, FILE_TIMEOUT, file_refusal
-from .limits import MAX_ENTRIES, MAX_ITEMS, MAX_LINES, MAX_LOG_BYTES, MAX_REPLICAS, TEXT_LIMIT, at_most
+from .limits import (
+    MAX_ENTRIES,
+    MAX_ITEMS,
+    MAX_LINES,
+    MAX_LOG_BYTES,
+    MAX_LOG_BYTES_POD,
+    MAX_REPLICAS,
+    TEXT_LIMIT,
+    at_most,
+)
 from .redact import ReadKind, api_version, redact
 
 P = ParamSpec("P")
@@ -166,11 +175,11 @@ class ReadTools:
         since/until: a journalctl time ("-10m", "2026-12-15 10:00:00"). text: only the entries whose
         message contains this text (literal, case-sensitive, at most 200 characters). priority: for
         example "err" or "0..3". kernel=true gives the kernel messages (as dmesg). t is the seconds
-        since the boot.
+        since the boot. The node sends only the newest max_entries entries that match.
 
         Returns:
-            matched (the count of entries that match) and the entries. The entries are empty if nothing
-            matches or the boot is not in the journal.
+            matched (the count of entries that the node sent) and the entries, oldest first. The entries
+            are empty if nothing matches or the boot is not in the journal.
 
         Raises:
             ToolError: the node is not in the site; text has a wrong length; max_entries is not from 1 to
@@ -178,6 +187,7 @@ class ReadTools:
                 the API, the time) also gives a ToolError with its message."""
         if text is not None and not 1 <= len(text) <= TEXT_LIMIT:
             raise ToolError(f"text must have 1 to {TEXT_LIMIT} characters")
+        limit = at_most(MAX_ENTRIES, max_entries, "max_entries")
         j = ask(
             self._node(node).journal.entries,
             units=units,
@@ -187,7 +197,8 @@ class ReadTools:
             until=until,
             priority=priority,
             kernel=kernel,
-            max_entries=at_most(MAX_ENTRIES, max_entries, "max_entries"),
+            max_entries=limit,
+            limit=limit,
         )
         return {"matched": j.matched, "entries": as_dicts(j.entries)}
 
@@ -427,10 +438,12 @@ class ReadTools:
         max_items: int = 100,
     ) -> dict[str, Any]:
         """The Kubernetes objects of a kind in the list (no Secrets), in one namespace or in all namespaces:
-        the first max_items, and the total. The values are removed as in k8s_get.
+        the first max_items (the API sends only these), and if there are more. The values are removed as
+        in k8s_get.
 
         Returns:
-            total and the first max_items items. The items are empty if none matches.
+            more (true if the API has more objects) and the first max_items items. The items are empty if
+            none matches.
 
         Raises:
             ToolError: the kind is not in the list; max_items is not from 1 to 500; the API does not
@@ -445,14 +458,15 @@ class ReadTools:
             all_namespaces=all_namespaces,
             label_selector=label_selector,
             field_selector=field_selector,
+            limit=limit + 1,
         )
-        return {"total": len(found), "items": [redact(i) for i in found[:limit]]}
+        return {"more": len(found) > limit, "items": [redact(i) for i in found[:limit]]}
 
     def k8s_logs(
         self, namespace: str, pod: str, container: str | None = None, tail: int = 200, previous: bool = False
     ) -> str | None:
-        """The log of a container of a pod. previous=true gives the log of the container before its last
-        restart.
+        """The log of a container of a pod: the last `tail` lines, at most 1 MiB (the API cuts the rest).
+        previous=true gives the log of the container before its last restart.
 
         Returns:
             The log, or null if the pod or the container does not exist, or (previous=true) if the
@@ -463,7 +477,15 @@ class ReadTools:
                 failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its
                 message."""
         tail = at_most(MAX_LINES, tail, "tail")
-        return ask(self.api.k8s.logs, namespace, pod, container=container, tail=tail, previous=previous)
+        return ask(
+            self.api.k8s.logs,
+            namespace,
+            pod,
+            container=container,
+            tail=tail,
+            previous=previous,
+            limit_bytes=MAX_LOG_BYTES_POD,
+        )
 
     def k8s_events(
         self, namespace: str | None = None, object_name: str | None = None, warnings_only: bool = False

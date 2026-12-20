@@ -71,7 +71,7 @@ UNIT_FIELDS = (
 # The exact commands of each read tool with BASE_ARGS on the fake site, as the node splits them.
 COMMANDS: dict[str, list[list[str]]] = {
     "nodes": [],
-    "node_journal": [SUDO + JOURNAL + ["-b", "0"]],
+    "node_journal": [SUDO + JOURNAL + ["-b", "0", "-n", "200"]],
     "node_file": [["head", "-c", "65537", "--", "/etc/hostname"]],
     "node_processes": [PS],
     "node_packages": [
@@ -112,8 +112,8 @@ COMMANDS: dict[str, list[list[str]]] = {
 # The exact API calls of each tool with BASE_ARGS, without the discovery of the kinds.
 API_CALLS: dict[str, list[tuple[str, str]]] = {
     "k8s_get": [("GET", "/api/v1/namespaces/ns/configmaps/cm")],
-    "k8s_list": [("GET", "/api/v1/namespaces/ns/pods")],
-    "k8s_logs": [("GET", "/api/v1/namespaces/ns/pods/p/log?tailLines=200")],
+    "k8s_list": [("GET", "/api/v1/namespaces/ns/pods?limit=101")],
+    "k8s_logs": [("GET", "/api/v1/namespaces/ns/pods/p/log?tailLines=200&limitBytes=1048576")],
     "k8s_events": [("GET", "/api/v1/events")],
     "k8s_nodes": [("GET", "/api/v1/nodes")],
     "k8s_pods": [("GET", "/api/v1/pods")],
