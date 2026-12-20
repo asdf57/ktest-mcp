@@ -1,0 +1,30 @@
+"""The command ktest-mcp, run as a process, as a user runs it."""
+
+import subprocess
+import sys
+import unittest
+
+
+def ktest_mcp(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "ktest_mcp", *args], capture_output=True, text=True, timeout=60, check=False
+    )
+
+
+class CommandTest(unittest.TestCase):
+    def test_help(self) -> None:
+        done = ktest_mcp("--help")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("usage: ktest-mcp [-h] --inventory INVENTORY", done.stdout)
+        self.assertIn("It uses the public API of", done.stdout)
+        self.assertIn("--allow-write TOOL", done.stdout)
+
+    def test_an_unknown_write_tool_stops_the_start(self) -> None:
+        done = ktest_mcp("--inventory", "hosts.yaml", "--allow-write", "k8s_delete")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("no write tool k8s_delete", done.stderr)
+
+    def test_a_concourse_needs_the_password(self) -> None:
+        done = ktest_mcp("--inventory", "hosts.yaml", "--concourse-url", "https://ci.example")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("CONCOURSE_PASSWORD", done.stderr)

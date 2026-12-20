@@ -1,0 +1,149 @@
+"""A fake site for the tests: a fake API server and a fake ssh. Both record each call and answer it.
+The Platform of the test is a real ktest_api.Platform: it reaches the fakes through its public
+settings (the kubeconfig, the inventory) and the ssh program on PATH.
+
+The fake ssh runs nothing. It records the remote command, and gives an empty output with exit code 0.
+For realpath, it gives the path back."""
+
+import http.server
+import json
+import os
+import pathlib
+import shlex
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+from typing import Any, override
+from unittest import mock
+
+import ktest_api
+
+# The Kubernetes node of the fake cluster. It matches the inventory host w1 by its address.
+NODE = {"metadata": {"name": "w1"}, "status": {"addresses": [{"type": "InternalIP", "address": "10.0.0.1"}]}}
+
+RESOURCES = {
+    "kind": "APIResourceList",
+    "groupVersion": "v1",
+    "resources": [
+        {"name": "nodes", "kind": "Node", "namespaced": False, "verbs": ["get", "list"]},
+        {"name": "pods", "kind": "Pod", "namespaced": True, "verbs": ["get", "list"]},
+        {"name": "events", "kind": "Event", "namespaced": True, "verbs": ["list"]},
+    ],
+}
+
+# The fake ssh: ssh [options] <host> -- <remote>. It appends the remote command to $FAKE_SSH_LOG as one
+# JSON line.
+FAKE_SSH = """\
+import json, os, shlex, sys
+remote = sys.argv[-1]
+with open(os.environ["FAKE_SSH_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps(remote) + "\\n")
+words = shlex.split(remote)
+if words[:3] == ["sudo", "-n", "--"]:
+    words = words[3:]
+if words and words[0] == "realpath":
+    print(words[-1])
+"""
+
+
+class _API(http.server.BaseHTTPRequestHandler):
+    """A cluster with the node w1 and no other objects. It records the method and the path of each call."""
+
+    def do_GET(self) -> None:
+        self.record()
+        path = self.path.split("?")[0]
+        if path == "/api/v1":
+            body: dict[str, Any] = RESOURCES
+        elif path == "/api/v1/nodes":
+            body = {"kind": "NodeList", "items": [NODE]}
+        else:
+            body = {"items": []}
+        self.reply(200, body)
+
+    def do_other(self) -> None:
+        self.record()
+        self.reply(405, {"kind": "Status", "message": "the fake API only reads", "code": 405})
+
+    do_POST = do_PUT = do_PATCH = do_DELETE = do_other
+
+    def record(self) -> None:
+        assert isinstance(self.server, _Server)
+        self.server.calls.append((self.command, self.path))
+
+    def reply(self, code: int, body: dict[str, Any]) -> None:
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    @override
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+class _Server(http.server.ThreadingHTTPServer):
+    calls: list[tuple[str, str]]
+
+
+def command_of(remote: str) -> str | list[str]:
+    """The command that ktest-api gave: a str for `sh -c <cmd>`, else the exact command (a list). Without
+    the sudo prefix."""
+    words = shlex.split(remote)
+    if words[:3] == ["sudo", "-n", "--"]:
+        words = words[3:]
+    elif words[:2] == ["sudo", "-n"]:
+        words = words[2:]
+    if words[:2] == ["sh", "-c"] and len(words) == 3:
+        return words[2]
+    return words
+
+
+class SiteTestCase(unittest.TestCase):
+    """self.t is a Platform of the fake site, with the node w1. self.commands() gives the commands that
+    reached ssh. self.api_calls() gives the method and the path of each call to the API server."""
+
+    @override
+    def setUp(self) -> None:
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        self.api = _Server(("127.0.0.1", 0), _API)
+        self.api.calls = []
+        threading.Thread(target=self.api.serve_forever, daemon=True).start()
+        self.addCleanup(self.api.server_close)
+        self.addCleanup(self.api.shutdown)
+        (root / "bin").mkdir()
+        ssh = root / "bin" / "ssh"
+        ssh.write_text(f"#!{sys.executable}\n{FAKE_SSH}", encoding="utf-8")
+        ssh.chmod(0o755)
+        self.log = root / "ssh.log"
+        self.log.touch()
+        (root / "inventory.yaml").write_text("all: {hosts: {w1: {ansible_host: 10.0.0.1, ansible_user: u}}}\n")
+        port = self.api.server_address[1]
+        (root / "kubeconfig").write_text(
+            json.dumps(
+                {
+                    "apiVersion": "v1",
+                    "kind": "Config",
+                    "current-context": "fake",
+                    "clusters": [{"name": "fake", "cluster": {"server": f"http://127.0.0.1:{port}"}}],
+                    "users": [{"name": "fake", "user": {"token": "x"}}],
+                    "contexts": [{"name": "fake", "context": {"cluster": "fake", "user": "fake"}}],
+                }
+            )
+        )
+        env = {"PATH": f"{root / 'bin'}:{os.environ.get('PATH', '')}", "FAKE_SSH_LOG": str(self.log)}
+        self.enterContext(mock.patch.dict(os.environ, env))
+        self.t = self.enterContext(
+            ktest_api.Platform(inventory=str(root / "inventory.yaml"), kubeconfig=str(root / "kubeconfig"))
+        )
+        self.api.calls.clear()  # the start of the Platform reads the nodes: this is not a call of a test
+
+    def commands(self) -> list[str | list[str]]:
+        return [command_of(json.loads(line)) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def api_calls(self) -> list[tuple[str, str]]:
+        return list(self.api.calls)

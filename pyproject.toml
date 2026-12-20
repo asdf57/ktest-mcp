@@ -1,0 +1,102 @@
+# ktest-mcp: an MCP server that gives an agent tools on a site. It is a consumer of ktest-api.
+[project]
+name = "ktest-mcp"
+version = "0.1.0"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "ktest-api @ git+https://github.com/asdf57/ktest-api@main",
+    "mcp>=2.3.0",
+]
+
+[project.scripts]
+ktest-mcp = "ktest_mcp.server:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+# ktest-api comes from git (the branch main), not from PyPI.
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ktest_mcp"]
+exclude = ["__pycache__"]
+
+[dependency-groups]
+dev = [
+    "coverage>=7.18.0",
+    "pylint>=4.1.5",
+    "ty==0.0.104",
+    "ruff>=0.15",
+    "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["*.md"]  # ruff format does not change the code blocks of the docs
+
+[tool.pylint.main]
+recursive = true
+py-version = "3.12"
+
+[tool.pylint.format]
+max-line-length = 120
+
+[tool.pylint.basic]
+# The fake API server: http.server calls the methods by these names.
+good-names = ["do_GET", "do_POST", "do_PUT", "do_PATCH", "do_DELETE"]
+
+[tool.pylint.design]
+# type= and vars= are words of the API.
+allowed-redefined-builtins = ["type", "vars"]
+
+[tool.pylint."messages control"]
+disable = [
+    # Write a docstring only where it tells more than the name.
+    "missing-module-docstring", "missing-class-docstring", "missing-function-docstring",
+    # Size limits: the tools take many keyword arguments on purpose.
+    "too-many-arguments", "too-many-positional-arguments", "too-many-locals", "too-many-instance-attributes",
+    "too-few-public-methods", "too-many-branches", "too-many-statements", "too-many-public-methods",
+    "too-many-lines", "too-many-return-statements",
+]
+
+[tool.ty.environment]
+python-version = "3.12"
+extra-paths = ["src", "tests"]
+
+# For pyright/Pylance/basedpyright: the same paths, and the project venv.
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+extraPaths = ["src", "tests"]
+
+[tool.ty.src]
+include = ["src", "tests"]
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.ty.rules]
+all = "error"
+# `if x:` on `str | None` treats None and "" the same on purpose. A longer test adds nothing.
+truthiness-test-of-none-union = "ignore"
+
+# make test measures the coverage of the package, also in the subprocesses of the tests.
+[tool.coverage.run]
+source = ["src/ktest_mcp"]
+patch = ["subprocess"]
+
+disable_warnings = ["no-data-collected"]  # the main pytest process runs no test: the workers do
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+
+[tool.coverage.report]
+skip_empty = true
+fail_under = 91  # the coverage now. Increase it when you add tests.
