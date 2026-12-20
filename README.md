@@ -45,6 +45,9 @@ The options:
 - `--concourse-url`, `--concourse-user`, `--concourse-team`: the Concourse for the tool
   `ci_build_log`.
 - `--profile`: `read` (the default) or `k8s-write`.
+- `--http HOST:PORT`: serve MCP over HTTP (the streamable HTTP transport of MCP) at
+  `http://HOST:PORT/mcp`, not over stdio. `--http 8080` uses the host `127.0.0.1`. Without
+  `--http`, the server uses stdio.
 
 `python -m ktest_mcp` is the same as `ktest-mcp`. The server writes a log line for each call of a
 tool to stderr: the tool, the arguments (at most 200 characters), the profile, `ok` or `error`, and

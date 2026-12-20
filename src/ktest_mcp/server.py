@@ -1,6 +1,8 @@
 """An MCP server that gives an agent tools on a site. It uses the public API of ktest-api.
 
-    ktest-mcp --inventory hosts.yaml [--profile read|k8s-write]
+    ktest-mcp --inventory hosts.yaml [--profile read|k8s-write] [--http HOST:PORT]
+
+The server talks MCP over stdio, or with --http over the streamable HTTP transport (path /mcp).
 
 A profile is a fixed set of tool classes (PROFILES). The profile "read" (the default) offers the tools
 of ReadTools, and its Kubernetes client is read-only (read_only=True). The profile "k8s-write" also
@@ -19,6 +21,7 @@ Each call of a tool goes to stderr: the tool, the arguments, the profile and the
 """
 
 import argparse
+import ipaddress
 import collections
 import copy
 import dataclasses
@@ -35,6 +38,8 @@ from typing import Any, Literal, ParamSpec, TypeVar, override
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, ToolAnnotations
+import uvicorn
+from starlette.applications import Starlette
 
 from ktest_api import Error, Event, JSONError, Node, Platform, RestartKind, Table, concourse
 
@@ -1015,6 +1020,47 @@ def build(profile: str, api: Platform, ci: concourse.Concourse | None = None) ->
     return server
 
 
+def http_address(value: str) -> tuple[str, int]:
+    """Read the value of --http: HOST:PORT, [IPv6]:PORT, or only PORT (the host is then 127.0.0.1).
+
+    Returns:
+        The host and the port.
+
+    Raises:
+        argparse.ArgumentTypeError: the port is not a number from 1 to 65535."""
+    host, _, port = value.rpartition(":")
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise argparse.ArgumentTypeError(f"{value!r}: give HOST:PORT, with a port from 1 to 65535")
+    return host.removeprefix("[").removesuffix("]") or "127.0.0.1", int(port)
+
+
+def loopback(host: str) -> bool:
+    """Tell if a host is a loopback address or localhost.
+
+    Returns:
+        True for localhost, 127.0.0.0/8 and ::1.
+
+    Raises:
+        Nothing."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def http_app(server: MCPServer, host: str) -> Starlette:
+    """Make the ASGI app of the streamable HTTP transport, at the path /mcp.
+
+    Returns:
+        The Starlette app. It does not run yet.
+
+    Raises:
+        Nothing."""
+    return server.streamable_http_app(host=host)
+
+
 def open_platform(a: argparse.Namespace) -> Platform:
     """Open the Platform of the site from the options. In the profile read, its Kubernetes client is
     read-only.
@@ -1065,6 +1111,12 @@ def main() -> None:
         help="the tools of the server (default: read). read: only reads, with a read-only Kubernetes client. "
         "k8s-write: also " + ", ".join(tool_names(K8sWriteTools)),
     )
+    parser.add_argument(
+        "--http",
+        type=http_address,
+        metavar="HOST:PORT",
+        help="serve MCP over HTTP at http://HOST:PORT/mcp, not over stdio (default host: 127.0.0.1)",
+    )
     a = parser.parse_args()
     ci = None
     if a.concourse_url:
@@ -1075,4 +1127,10 @@ def main() -> None:
     # stdout carries the MCP messages, so the log goes to stderr.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     with open_platform(a) as api:
-        build(a.profile, api, ci).run("stdio")
+        server = build(a.profile, api, ci)
+        if a.http is None:
+            server.run("stdio")
+            return
+        host, port = a.http
+        log.info("serve MCP at http://%s:%d/mcp", host, port)
+        uvicorn.run(http_app(server, host), host=host, port=port, log_config=None)

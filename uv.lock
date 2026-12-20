@@ -980,6 +980,8 @@ source = { editable = "." }
 dependencies = [
     { name = "ktest-api" },
     { name = "mcp" },
+    { name = "starlette" },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -996,6 +998,8 @@ dev = [
 requires-dist = [
     { name = "ktest-api", git = "ssh://git@github.com/asdf57/ktest-api.git?rev=main" },
     { name = "mcp", specifier = ">=2.3.0" },
+    { name = "starlette", specifier = ">=1.0" },
+    { name = "uvicorn", specifier = ">=0.30" },
 ]
 
 [package.metadata.requires-dev]

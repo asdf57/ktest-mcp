@@ -25,6 +25,11 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(done.returncode, 2)
         self.assertIn("invalid choice: 'admin'", done.stderr)
 
+    def test_a_wrong_http_address_stops_the_start(self) -> None:
+        done = ktest_mcp("--inventory", "hosts.yaml", "--http", "0.0.0.0:x")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("give HOST:PORT", done.stderr)
+
     def test_a_concourse_needs_the_password(self) -> None:
         done = ktest_mcp("--inventory", "hosts.yaml", "--concourse-url", "https://ci.example")
         self.assertEqual(done.returncode, 2)

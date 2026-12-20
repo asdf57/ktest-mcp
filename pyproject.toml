@@ -8,6 +8,8 @@ license-files = ["LICENSE"]
 dependencies = [
     "ktest-api @ git+ssh://git@github.com/asdf57/ktest-api.git@main",
     "mcp>=2.3.0",
+    "starlette>=1.0",
+    "uvicorn>=0.30",
 ]
 
 [project.scripts]
@@ -90,6 +92,7 @@ truthiness-test-of-none-union = "ignore"
 [tool.coverage.run]
 source = ["src/ktest_mcp"]
 patch = ["subprocess"]
+sigterm = true  # the HTTP test stops the server with SIGTERM
 
 disable_warnings = ["no-data-collected"]  # the main pytest process runs no test: the workers do
 
