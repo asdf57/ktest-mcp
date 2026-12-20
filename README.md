@@ -56,6 +56,7 @@ The `allowed_file_paths` of `read` (fnmatch patterns; `*` also matches `/`):
 
 ```
 /etc/os-release                /usr/lib/os-release           /etc/hosts
+/etc/hostname
 /etc/resolv.conf               /etc/cni/net.d/*.conflist     /etc/cni/net.d/*.conf
 /etc/containerd/config.toml    /etc/systemd/system/*.service /var/log/*
 /proc/meminfo                  /proc/loadavg                 /proc/cpuinfo

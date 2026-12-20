@@ -288,6 +288,7 @@ class ReadOnlyWiredTest(SiteTestCase):
             read = ReadTools(api, READ)
             for path in (
                 "/etc/hosts",
+                "/etc/hostname",
                 "/etc/cni/net.d/10-flannel.conflist",
                 "/proc/meminfo",
                 "/proc/sys/net/ipv4/ip_forward",
@@ -315,7 +316,6 @@ class ReadOnlyWiredTest(SiteTestCase):
                 "/etc/kubernetes/kubelet.conf.bak",
                 "/etc/kubernetes/pki/ca.key",
                 "/etc/rancher/k3s/k3s.yaml",
-                "/etc/hostname",
                 "/etc/passwd",
                 "/etc/cni/net.d/../../shadow",
                 "/proc/mounts",

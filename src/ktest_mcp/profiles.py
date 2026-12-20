@@ -37,6 +37,7 @@ class Profile:
 ALLOWED_FILE_PATHS = (
     "/etc/os-release",
     "/usr/lib/os-release",  # the real path of /etc/os-release on Debian
+    "/etc/hostname",
     "/etc/hosts",
     "/etc/resolv.conf",
     "/etc/cni/net.d/*.conflist",
