@@ -1,7 +1,9 @@
 """The command ktest-mcp, run as a process, as a user runs it."""
 
+import pathlib
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -29,6 +31,22 @@ class CommandTest(unittest.TestCase):
         done = ktest_mcp("--inventory", "hosts.yaml", "--http", "0.0.0.0:x")
         self.assertEqual(done.returncode, 2)
         self.assertIn("give HOST:PORT", done.stderr)
+
+    def test_a_host_that_is_not_loopback_needs_a_token(self) -> None:
+        done = ktest_mcp("--inventory", "hosts.yaml", "--http", "0.0.0.0:8080")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("a host that is not loopback needs --token-file", done.stderr)
+
+    def test_a_token_file_that_others_can_read_stops_the_start(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            path = pathlib.Path(root) / "token"
+            path.write_text("s3cret", encoding="utf-8")
+            path.chmod(0o644)
+            done = ktest_mcp("--inventory", "hosts.yaml", "--http", "0.0.0.0:8080", "--token-file", str(path))
+            self.assertEqual(done.returncode, 2)
+            self.assertIn("the group or other users have access (mode 644)", done.stderr)
+            done = ktest_mcp("--inventory", "hosts.yaml", "--token-file", str(path))
+            self.assertIn("--token-file needs --http", done.stderr)
 
     def test_a_concourse_needs_the_password(self) -> None:
         done = ktest_mcp("--inventory", "hosts.yaml", "--concourse-url", "https://ci.example")

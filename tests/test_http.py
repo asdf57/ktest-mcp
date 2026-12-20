@@ -2,9 +2,12 @@
 
 import argparse
 import os
+import pathlib
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -16,7 +19,7 @@ from unittest import mock
 from _fake import SiteTestCase
 from starlette.testclient import TestClient
 
-from ktest_mcp.server import build, http_address, http_app, loopback
+from ktest_mcp.server import build, http_address, http_app, loopback, read_token
 
 INITIALIZE = {
     "jsonrpc": "2.0",
@@ -33,9 +36,12 @@ def no_nodes() -> mock.Mock:
     return api
 
 
-def post(app: Any, headers: dict[str, str]) -> int:
-    with TestClient(app, base_url="http://127.0.0.1:8080") as client:
-        return client.post("/mcp", json=INITIALIZE, headers=HEADERS | headers).status_code
+def post(client: TestClient, headers: dict[str, str]) -> int:
+    return client.post("/mcp", json=INITIALIZE, headers=HEADERS | headers).status_code
+
+
+def client_of(app: Any) -> TestClient:
+    return TestClient(app, base_url="http://127.0.0.1:8080")
 
 
 class AddressTest(unittest.TestCase):
@@ -62,7 +68,35 @@ class HttpTest(unittest.TestCase):
         return http_app(server, "127.0.0.1")
 
     def test_an_mcp_client_can_initialize(self) -> None:
-        self.assertEqual(post(self.app(), {}), 200)
+        with client_of(self.app()) as client:
+            self.assertEqual(post(client, {}), 200)
+
+    def test_the_token(self) -> None:
+        with self.assertLogs("ktest_mcp"):
+            app = http_app(build("read", no_nodes()), "127.0.0.1", "s3cret")
+        with client_of(app) as client:
+            self.assertEqual(post(client, {}), 401)
+            self.assertEqual(post(client, {"Authorization": "Bearer wrong"}), 401)
+            self.assertEqual(post(client, {"Authorization": "s3cret"}), 401)
+            self.assertEqual(post(client, {"Authorization": "Bearer s3cret"}), 200)
+
+
+class TokenFileTest(unittest.TestCase):
+    def test_read_token(self) -> None:
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        path = root / "token"
+        path.write_text("s3cret\n", encoding="utf-8")
+        path.chmod(0o600)
+        self.assertEqual(read_token(str(path)), "s3cret")
+        for mode in (0o640, 0o604, 0o620):
+            path.chmod(mode)
+            with self.assertRaisesRegex(ValueError, "chmod 600"):
+                read_token(str(path))
+        path.chmod(0o600)
+        path.write_text(" \n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "the file is empty"):
+            read_token(str(path))
 
 
 if __name__ == "__main__":
@@ -92,6 +126,22 @@ def wait_post(url: str, headers: dict[str, str], deadline: float) -> int:
 
 class HttpCommandTest(SiteTestCase):
     """ktest-mcp --http as a process, against the fake site."""
+
+    def test_the_server_needs_the_token(self) -> None:
+        port = free_port()
+        token = pathlib.Path(self.inventory).with_name("token")
+        token.write_text("s3cret", encoding="utf-8")
+        token.chmod(0o600)
+        with subprocess.Popen(
+            self.command(port, "--token-file", str(token)), stderr=subprocess.PIPE, text=True, env=dict(os.environ)
+        ) as proc:
+            try:
+                url = f"http://127.0.0.1:{port}/mcp"
+                self.assertEqual(wait_post(url, {}, time.monotonic() + 30), 401)
+                self.assertEqual(wait_post(url, {"Authorization": "Bearer s3cret"}, time.monotonic() + 30), 200)
+            finally:
+                proc.terminate()
+            proc.communicate(timeout=30)
 
     def command(self, port: int, *args: str) -> list[str]:
         cmd = [sys.executable, "-m", "ktest_mcp", "--inventory", self.inventory, "--kubeconfig", self.kubeconfig]

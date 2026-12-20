@@ -48,6 +48,10 @@ The options:
 - `--http HOST:PORT`: serve MCP over HTTP (the streamable HTTP transport of MCP) at
   `http://HOST:PORT/mcp`, not over stdio. `--http 8080` uses the host `127.0.0.1`. Without
   `--http`, the server uses stdio.
+- `--token-file PATH`: with `--http`, each request must send the token in this file as
+  `Authorization: Bearer <token>`. Else the server answers 401 and runs no tool. Only the owner of
+  the file may have access to it (for example mode 600). Else the server does not start. A host that
+  is not loopback (for example `0.0.0.0`) needs a token file.
 
 `python -m ktest_mcp` is the same as `ktest-mcp`. The server writes a log line for each call of a
 tool to stderr: the tool, the arguments (at most 200 characters), the profile, `ok` or `error`, and

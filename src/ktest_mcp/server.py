@@ -2,7 +2,9 @@
 
     ktest-mcp --inventory hosts.yaml [--profile read|k8s-write] [--http HOST:PORT]
 
-The server talks MCP over stdio, or with --http over the streamable HTTP transport (path /mcp).
+The server talks MCP over stdio, or with --http over the streamable HTTP transport (path /mcp). Over
+HTTP, --token-file gives a bearer token that each request must send. A host that is not loopback needs
+the token.
 
 A profile is a fixed set of tool classes (PROFILES). The profile "read" (the default) offers the tools
 of ReadTools, and its Kubernetes client is read-only (read_only=True). The profile "k8s-write" also
@@ -21,6 +23,7 @@ Each call of a tool goes to stderr: the tool, the arguments, the profile and the
 """
 
 import argparse
+import hmac
 import ipaddress
 import collections
 import copy
@@ -40,6 +43,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, ToolAnnotations
 import uvicorn
 from starlette.applications import Starlette
+from starlette.datastructures import Headers
+from starlette.responses import PlainTextResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ktest_api import Error, Event, JSONError, Node, Platform, RestartKind, Table, concourse
 
@@ -1050,15 +1056,59 @@ def loopback(host: str) -> bool:
         return False
 
 
-def http_app(server: MCPServer, host: str) -> Starlette:
-    """Make the ASGI app of the streamable HTTP transport, at the path /mcp.
+def read_token(path: str) -> str:
+    """Read the bearer token from a file that only its owner can read.
+
+    Returns:
+        The token, without the white space at its ends.
+
+    Raises:
+        ValueError: the group or other users can read or write the file, or the file is empty.
+        OSError: the file cannot be read."""
+    mode = os.stat(path).st_mode
+    if mode & 0o077:
+        raise ValueError(f"{path}: the group or other users have access (mode {mode & 0o777:o}): chmod 600 the file")
+    with open(path, encoding="utf-8") as f:
+        token = f.read().strip()
+    if not token:
+        raise ValueError(f"{path}: the file is empty")
+    return token
+
+
+class BearerToken:
+    """An ASGI middleware: each HTTP request must have the header "Authorization: Bearer <token>". Else
+    the answer is 401, and no tool runs."""
+
+    def __init__(self, app: ASGIApp, token: str) -> None:
+        """Wrap the app. Raises nothing."""
+        self.app = app
+        self.expected = f"Bearer {token}".encode()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Check the token of an HTTP request, then call the app. Returns nothing. Raises the exceptions
+        of the app."""
+        if scope["type"] == "http":
+            got = Headers(scope=scope).get("authorization", "").encode()
+            if not hmac.compare_digest(got, self.expected):
+                refusal = PlainTextResponse("a bearer token is necessary", 401, {"WWW-Authenticate": "Bearer"})
+                await refusal(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def http_app(server: MCPServer, host: str, token: str | None = None) -> Starlette:
+    """Make the ASGI app of the streamable HTTP transport, at the path /mcp. With a token, each request
+    must send it as a bearer token.
 
     Returns:
         The Starlette app. It does not run yet.
 
     Raises:
         Nothing."""
-    return server.streamable_http_app(host=host)
+    app = server.streamable_http_app(host=host)
+    if token is not None:
+        app.add_middleware(BearerToken, token=token)
+    return app
 
 
 def open_platform(a: argparse.Namespace) -> Platform:
@@ -1117,7 +1167,22 @@ def main() -> None:
         metavar="HOST:PORT",
         help="serve MCP over HTTP at http://HOST:PORT/mcp, not over stdio (default host: 127.0.0.1)",
     )
+    parser.add_argument(
+        "--token-file",
+        help="with --http: a file with the bearer token that each request must send (mode 600). "
+        "It is necessary if the host is not loopback",
+    )
     a = parser.parse_args()
+    token = None
+    if a.token_file:
+        if a.http is None:
+            parser.error("--token-file needs --http")
+        try:
+            token = read_token(a.token_file)
+        except (OSError, ValueError) as e:
+            parser.error(f"--token-file: {e}")
+    if a.http is not None and token is None and not loopback(a.http[0]):
+        parser.error(f"--http {a.http[0]}: a host that is not loopback needs --token-file")
     ci = None
     if a.concourse_url:
         password = os.environ.get("CONCOURSE_PASSWORD")
@@ -1133,4 +1198,4 @@ def main() -> None:
             return
         host, port = a.http
         log.info("serve MCP at http://%s:%d/mcp", host, port)
-        uvicorn.run(http_app(server, host), host=host, port=port, log_config=None)
+        uvicorn.run(http_app(server, host, token), host=host, port=port, log_config=None)
