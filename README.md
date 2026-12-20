@@ -40,6 +40,9 @@ The options:
 - `--inventory`: the Ansible inventory of the nodes. This option is necessary.
 - `--user`, `--ssh-key`: the SSH user and its private key. The default user comes from the
   inventory.
+- `--known-hosts FILE`: SSH checks the host key of each node against this known_hosts file. It
+  refuses a node that is not in the file, or that has a different key. Without this option, SSH does
+  not check the host keys.
 - `--kubeconfig`, `--context`: the cluster. The default kubeconfig is `$KUBECONFIG`, then
   `~/.kube/config`.
 - `--concourse-url`, `--concourse-user`, `--concourse-team`: the Concourse for the tool
@@ -155,13 +158,27 @@ head -c 32 /dev/urandom | base64 > token
 chmod 600 token
 ```
 
-Run the container. Mount the inventory, the SSH key, the kubeconfig and the token read-only, at the
-paths of the command of the image:
+Make a known_hosts file with the host key of each node. The container uses
+`StrictHostKeyChecking=yes`: it refuses a node that is not in the file. Copy the lines of the nodes
+from a known_hosts file that you trust:
+
+```sh
+for node in node1 node2; do ssh-keygen -F "$node" -f ~/.ssh/known_hosts | grep -v '^#'; done > known_hosts
+```
+
+Or get the keys with `ssh-keyscan node1 node2 > known_hosts`. Then compare each fingerprint
+(`ssh-keygen -lf known_hosts`) with the fingerprint on the node (`ssh-keygen -lf
+/etc/ssh/ssh_host_ed25519_key.pub`). For a node on a port other than 22, the line starts with
+`[address]:port`.
+
+Run the container. Mount the inventory, the SSH key, the known_hosts file, the kubeconfig and the
+token read-only, at the paths of the command of the image:
 
 ```sh
 docker run -d --name ktest-mcp -p 127.0.0.1:8080:8080 -e PROFILE=read \
   -v "$PWD/hosts.yaml:/etc/ktest-mcp/inventory.yaml:ro" \
   -v "$PWD/ssh_key:/etc/ktest-mcp/ssh_key:ro" \
+  -v "$PWD/known_hosts:/etc/ktest-mcp/known_hosts:ro" \
   -v "$PWD/kubeconfig:/etc/ktest-mcp/kubeconfig:ro" \
   -v "$PWD/token:/run/secrets/ktest-mcp-token:ro" \
   ktest-mcp
@@ -171,7 +188,7 @@ The image runs this command:
 
 ```sh
 ktest-mcp --inventory /etc/ktest-mcp/inventory.yaml --ssh-key /etc/ktest-mcp/ssh_key \
-  --kubeconfig /etc/ktest-mcp/kubeconfig --http 0.0.0.0:8080 \
+  --known-hosts /etc/ktest-mcp/known_hosts --kubeconfig /etc/ktest-mcp/kubeconfig --http 0.0.0.0:8080 \
   --token-file /run/secrets/ktest-mcp-token --profile "${PROFILE:-read}"
 ```
 

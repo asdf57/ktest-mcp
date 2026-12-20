@@ -59,6 +59,8 @@ import json, os, shlex, sys
 remote = sys.argv[-1]
 with open(os.environ["FAKE_SSH_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(remote) + "\\n")
+with open(os.environ["FAKE_SSH_LOG"] + ".argv", "a", encoding="utf-8") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
 words = shlex.split(remote)
 if words[:3] == ["sudo", "-n", "--"]:
     words = words[3:]
@@ -192,6 +194,13 @@ class SiteTestCase(unittest.TestCase):
         """The remote commands that reached ssh, each split as the shell of the node splits it: with the
         sudo prefix, and `sh -c <cmd>` for a shell command."""
         return [shlex.split(json.loads(line)) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def ssh_argv(self) -> list[list[str]]:
+        """The arguments of each ssh call, without the program name."""
+        path = self.log.with_name(self.log.name + ".argv")
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
     def api_calls(self) -> list[tuple[str, str]]:
         return list(self.api.calls)

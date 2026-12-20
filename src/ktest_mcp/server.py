@@ -1135,9 +1135,24 @@ def http_app(
     return app
 
 
+def ssh_options(known_hosts: str | None) -> list[str]:
+    """Get the ssh options for --known-hosts: check each host key against the file, and refuse a host
+    that is not in it.
+
+    Returns:
+        StrictHostKeyChecking=yes and UserKnownHostsFile=<file>, or [] without a file (then ktest-api does
+        not check the host keys).
+
+    Raises:
+        Nothing."""
+    if known_hosts is None:
+        return []
+    return ["StrictHostKeyChecking=yes", f"UserKnownHostsFile={known_hosts}"]
+
+
 def open_platform(a: argparse.Namespace) -> Platform:
     """Open the Platform of the site from the options. In the profile read, its Kubernetes client is
-    read-only.
+    read-only. With --known-hosts, SSH checks the host keys.
 
     Returns:
         The Platform.
@@ -1154,6 +1169,7 @@ def open_platform(a: argparse.Namespace) -> Platform:
         kubeconfig=a.kubeconfig,
         context=a.context,
         user=a.user,
+        ssh_options=ssh_options(a.known_hosts),
         share_connections=True,
         read_only=a.profile == "read",
     )
@@ -1173,6 +1189,12 @@ def main() -> None:
     parser.add_argument("--inventory", required=True, help="the Ansible inventory of the nodes")
     parser.add_argument("--user", help="the SSH user (default: from the inventory)")
     parser.add_argument("--ssh-key", help="the private SSH key of that user")
+    parser.add_argument(
+        "--known-hosts",
+        metavar="FILE",
+        help="check the SSH host keys against this known_hosts file, and refuse other hosts "
+        "(default: no check of the host keys)",
+    )
     parser.add_argument("--kubeconfig", help="default: $KUBECONFIG, then ~/.kube/config")
     parser.add_argument("--context", help="the context of the kubeconfig")
     parser.add_argument("--concourse-url", help="a Concourse for the tool ci_build_log (password: $CONCOURSE_PASSWORD)")

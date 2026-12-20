@@ -249,7 +249,7 @@ class ProfileTest(unittest.TestCase):
 class ReadOnlyWiredTest(SiteTestCase):
     """In the profile read, the Kubernetes client of the server is read-only."""
 
-    def options(self, profile: str) -> mock.Mock:
+    def options(self, profile: str, known_hosts: str | None = None) -> mock.Mock:
         return mock.Mock(
             inventory=self.inventory,
             kubeconfig=self.kubeconfig,
@@ -257,7 +257,21 @@ class ReadOnlyWiredTest(SiteTestCase):
             context=None,
             user=None,
             profile=profile,
+            known_hosts=known_hosts,
         )
+
+    def test_known_hosts_makes_ssh_check_the_host_keys(self) -> None:
+        for known_hosts, expected in (
+            (None, "StrictHostKeyChecking=no"),
+            ("/k/known_hosts", "StrictHostKeyChecking=yes"),
+        ):
+            with self.subTest(known_hosts=known_hosts), open_platform(self.options("read", known_hosts)) as api:
+                ReadTools(api).node_file("w1", "/etc/hostname")
+                argv = self.ssh_argv()[-1]
+                self.assertIn(expected, argv)
+                if known_hosts:
+                    self.assertIn(f"UserKnownHostsFile={known_hosts}", argv)
+                    self.assertNotIn("UserKnownHostsFile=/dev/null", argv)
 
     def test_a_write_in_the_profile_read_raises_read_only_error(self) -> None:
         with open_platform(self.options("read")) as api:
