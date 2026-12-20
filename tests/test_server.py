@@ -56,8 +56,8 @@ BASE_ARGS: dict[str, dict[str, Any]] = {
 
 SUDO = ["sudo", "-n", "--"]
 JOURNAL = ["journalctl", "-o", "json", "--no-pager", "--output-fields=MESSAGE,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER"]
-CLOCK = ["sh", "-c", "printf '%s %s\\n' \"$(date +%s.%N)\" \"$(cut -d' ' -f1 /proc/uptime)\""]
-PS = ["sh", "-c", "ps -eo pid=,ppid=,etimes=,stat=,comm:15=,args="]
+CLOCK = [["date", "+%s.%N"], ["cat", "/proc/uptime"]]
+PS = ["ps", "-eo", "pid=,ppid=,etimes=,stat=,comm:15=,args="]
 KERNEL_PROBLEMS = (
     "blocked for more than|hung_task|Out of memory|oom-kill|Killed process|Oops|BUG:|soft lockup|hard LOCKUP|"
     "Call Trace|segfault|I/O error|EXT4-fs error|XFS.*error|nf_conntrack: table full|NETDEV WATCHDOG"
@@ -95,7 +95,7 @@ COMMANDS: dict[str, list[list[str]]] = {
         SUDO + ["openssl", "x509", "-noout", "-subject", "-issuer", "-enddate", "-in", c] for c in CERTIFICATES
     ],
     "node_iptables": [SUDO + ["iptables-save", "-t", "filter"]],
-    "node_containers": [SUDO + ["crictl", "ps", "-a", "-o", "json"], CLOCK],
+    "node_containers": [SUDO + ["crictl", "ps", "-a", "-o", "json"], *CLOCK],
     "node_interfaces": [["ip", "-j", "-d", "addr", "show"]],
     "node_units": [
         ["systemctl", "list-units", "--all", "--plain", "--no-legend", "--no-pager"],
@@ -114,11 +114,10 @@ API_CALLS: dict[str, list[tuple[str, str]]] = {
     "k8s_get": [("GET", "/api/v1/namespaces/ns/configmaps/cm")],
     "k8s_list": [("GET", "/api/v1/namespaces/ns/pods?limit=101")],
     "k8s_logs": [("GET", "/api/v1/namespaces/ns/pods/p/log?tailLines=200&limitBytes=1048576")],
-    "k8s_events": [("GET", "/api/v1/events")],
-    "k8s_nodes": [("GET", "/api/v1/nodes")],
-    "k8s_pods": [("GET", "/api/v1/pods")],
+    "k8s_events": [("GET", "/api/v1/events?limit=101")],
+    "k8s_nodes": [("GET", "/api/v1/nodes?limit=101")],
+    "k8s_pods": [("GET", "/api/v1/pods?limit=101")],
 }
-SHELL_COMMANDS = [CLOCK, PS]  # the only shell commands: fixed text of ktest-api, with no value of the agent
 
 # Values that do harm if a shell runs them, if a program takes them as an option, or if a check of
 # names lets them pass.
@@ -518,14 +517,39 @@ async def two_calls(server: MCPServer, first: str, second: str) -> None:
 
 class NodeLockTest(unittest.TestCase):
     def test_one_call_at_a_time_for_each_node(self) -> None:
-        for first, second, most in (("w1", "w1", 1), ("w1", "w2", 2)):
+        for first, second, most in (("w1", "w1", 1), ("w1", "10.0.0.1", 1), ("w1", "w2", 2)):
             api = no_nodes()
             overlap = Overlap()
-            api.node.return_value.journal.boots.side_effect = overlap
+            w1, w2 = mock.Mock(), mock.Mock()
+            w1.name, w2.name = "w1", "w2"
+            w1.journal.boots.side_effect = w2.journal.boots.side_effect = overlap
+            api.node.side_effect = {"w1": w1, "10.0.0.1": w1, "w2": w2}.get
             with self.assertLogs("ktest_mcp"):
                 server = build("read", api)
                 asyncio.run(two_calls(server, first, second))
             self.assertEqual(overlap.most, most, (first, second))
+
+
+class MaxItemsTest(unittest.TestCase):
+    def test_the_api_sends_max_items_plus_one(self) -> None:
+        api = no_nodes()
+        api.k8s.nodes.return_value = [K8sNode.from_raw({"metadata": {"name": n}}) for n in ("a", "b")]
+        api.k8s.pods.return_value = api.k8s.events.return_value = []
+        read = ReadTools(api)
+        found = read.k8s_nodes(max_items=1)
+        self.assertEqual((found["more"], [n["name"] for n in found["items"]]), (True, ["a"]))
+        self.assertEqual(read.k8s_pods(max_items=5), {"more": False, "items": []})
+        self.assertEqual(read.k8s_events(max_items=500), {"more": False, "items": []})
+        api.k8s.nodes.assert_called_once_with(limit=2)
+        api.k8s.pods.assert_called_once_with(namespace=None, selector=None, node=None, limit=6)
+        api.k8s.events.assert_called_once_with(namespace=None, object_name=None, warnings_only=False, limit=501)
+
+    def test_max_items_out_of_range_is_refused(self) -> None:
+        api = no_nodes()
+        for tool in (ReadTools(api).k8s_nodes, ReadTools(api).k8s_pods, ReadTools(api).k8s_events):
+            with self.assertRaisesRegex(ToolError, "max_items must be from 1 to 500"):
+                tool(max_items=501)
+        self.assertEqual(api.k8s.mock_calls, [])
 
 
 class RedactTest(unittest.TestCase):
@@ -618,7 +642,8 @@ class SiteToolTest(SiteTestCase):
 
 class HostileInputTest(SiteTestCase):
     """Each tool gets each HOSTILE value in each parameter, through the MCP server. A tool refuses the
-    value, or the value goes to a node only inside one argument of an exact command."""
+    value, or the value goes to a node only inside one argument of an exact command. No tool sends a
+    shell command."""
 
     def test_hostile_values_in_each_parameter(self) -> None:
         ci = mock.Mock()
@@ -647,9 +672,8 @@ class HostileInputTest(SiteTestCase):
         reached = 0
         for argv in self.remote_argv():
             where = f"{name} {argv[:6]}"
-            if "sh" in argv[:4]:
-                self.assertIn(argv, SHELL_COMMANDS, where)
-            elif value in " ".join(argv):
+            self.assertNotIn("sh", argv[:4], f"{where}: a shell command")
+            if value in " ".join(argv):
                 self.assertTrue(any(value in word for word in argv), where)
                 reached += 1
         if name in READ_NAMES:

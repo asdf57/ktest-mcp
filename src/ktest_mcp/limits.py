@@ -52,7 +52,8 @@ class RateLimit:
 
 
 class NodeLocks:
-    """One lock for each node name: a node tool runs alone on its node."""
+    """One lock for each node: a node tool runs alone on its node. The caller gives one key for each
+    node: its name."""
 
     def __init__(self) -> None:
         """Start with no locks. Raises nothing."""

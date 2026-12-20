@@ -488,46 +488,67 @@ class ReadTools:
         )
 
     def k8s_events(
-        self, namespace: str | None = None, object_name: str | None = None, warnings_only: bool = False
-    ) -> list[dict[str, Any]]:
-        """The Kubernetes events, oldest first: the reason why a pod does not start, is killed or
-        restarts. namespace: null for all namespaces. object_name: only the events of that object.
+        self,
+        namespace: str | None = None,
+        object_name: str | None = None,
+        warnings_only: bool = False,
+        max_items: int = 100,
+    ) -> dict[str, Any]:
+        """The Kubernetes events: the reason why a pod does not start, is killed or restarts. namespace:
+        null for all namespaces. object_name: only the events of that object. The API sends only the
+        first max_items events, in its own order, not the oldest. The tool sorts them, oldest first.
 
         Returns:
-            The events. The list is empty if none matches.
+            more (true if the API has more events) and the first max_items items. The items are empty if
+            none matches.
 
         Raises:
-            ToolError: a name has a wrong form; the API refuses the call. A failure of ktest-api (SSH, a
-                command, the API, the time) also gives a ToolError with its message."""
-        events = ask(self.api.k8s.events, namespace=namespace, object_name=object_name, warnings_only=warnings_only)
-        return [event_row(e) for e in events]
+            ToolError: max_items is not from 1 to 500; a name has a wrong form; the API refuses the call.
+                A failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its
+                message."""
+        limit = at_most(MAX_ITEMS, max_items, "max_items")
+        events = ask(
+            self.api.k8s.events,
+            namespace=namespace,
+            object_name=object_name,
+            warnings_only=warnings_only,
+            limit=limit + 1,
+        )
+        return {"more": len(events) > limit, "items": [event_row(e) for e in events[:limit]]}
 
-    def k8s_nodes(self) -> list[dict[str, Any]]:
+    def k8s_nodes(self, max_items: int = 100) -> dict[str, Any]:
         """The nodes as the API sees them: the conditions (Ready, MemoryPressure, DiskPressure, ...),
-        the taints, if they are cordoned, the allocatable resources and the versions.
+        the taints, if they are cordoned, the allocatable resources and the versions. The API sends only
+        the first max_items nodes.
 
         Returns:
-            One row for each Node object.
+            more (true if the API has more nodes) and one item for each of the first max_items nodes.
 
         Raises:
-            ToolError: the API refuses the call. A failure of ktest-api (SSH, a command, the API, the time)
-                also gives a ToolError with its message."""
-        return [node_row(n) for n in ask(self.api.k8s.nodes)]
+            ToolError: max_items is not from 1 to 500; the API refuses the call. A failure of ktest-api
+                (SSH, a command, the API, the time) also gives a ToolError with its message."""
+        limit = at_most(MAX_ITEMS, max_items, "max_items")
+        nodes = ask(self.api.k8s.nodes, limit=limit + 1)
+        return {"more": len(nodes) > limit, "items": [node_row(n) for n in nodes[:limit]]}
 
     def k8s_pods(
-        self, namespace: str | None = None, selector: str | None = None, node: str | None = None
-    ) -> list[dict[str, Any]]:
-        """The pods, with the state as the STATUS column of kubectl, ready, restarts and the node.
+        self, namespace: str | None = None, selector: str | None = None, node: str | None = None, max_items: int = 100
+    ) -> dict[str, Any]:
+        """The pods, with the state as the STATUS column of kubectl, ready, restarts and the node. The API
+        sends only the first max_items pods.
 
         Returns:
-            The pods. The list is empty if none matches.
+            more (true if the API has more pods) and the first max_items items. The items are empty if
+            none matches.
 
         Raises:
-            ToolError: a namespace, a selector or a node name has a wrong form; the API refuses the
-                call. A failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with
-                its message."""
-        pods = ask(self.api.k8s.pods, namespace=namespace, selector=selector, node=node)
-        return [{k: v for k, v in dataclasses.asdict(p).items() if k != "raw"} for p in pods]
+            ToolError: max_items is not from 1 to 500; a namespace, a selector or a node name has a wrong
+                form; the API refuses the call. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
+        limit = at_most(MAX_ITEMS, max_items, "max_items")
+        pods = ask(self.api.k8s.pods, namespace=namespace, selector=selector, node=node, limit=limit + 1)
+        rows = [{k: v for k, v in dataclasses.asdict(p).items() if k != "raw"} for p in pods[:limit]]
+        return {"more": len(pods) > limit, "items": rows}
 
     def ci_build_log(
         self,

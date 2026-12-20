@@ -4,7 +4,7 @@ settings (the kubeconfig, the inventory) and the ssh program on PATH.
 
 The fake ssh runs nothing. It records the remote command, and gives an empty output with exit code 0.
 It answers some reads: `head -c N -- <path>` (the text of the file, a refusal or a missing file), two
-/proc files, the clock of crictl, and openssl (no certificate)."""
+/proc files, the clock (date and /proc/uptime), and openssl (no certificate)."""
 
 import http.server
 import json
@@ -70,8 +70,10 @@ if words[:2] == ["cat", "--"] and words[2] in CAT:
 elif words[:2] == ["openssl", "x509"]:
     print(f"Could not open file or uri for loading certificate from {words[-1]}: No such file", file=sys.stderr)
     sys.exit(1)
-elif words[:1] == ["printf"] or remote.startswith("sh -c") and "printf" in remote:
-    print("1000.0 10.0")
+elif words == ["date", "+%s.%N"]:
+    print("1000.0")
+elif words == ["cat", "/proc/uptime"]:
+    print("10.0 20.0")
 elif words[:2] == ["head", "-c"]:
     path = words[-1]
     if path == "/var/log/big":

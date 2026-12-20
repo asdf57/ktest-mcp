@@ -49,12 +49,14 @@ class AuditedServer(MCPServer):
     """An MCPServer that writes one log line for each call of a tool: the tool, the arguments (at most
     200 characters, as JSON), the profile, the outcome and the characters of the answer. With a
     RateLimit, it refuses a call over the limit. A node tool (node_*) runs alone on its node: the calls
-    for one node wait for each other, so heavy reads do not pile up."""
+    for one node wait for each other, so heavy reads do not pile up. The lock is the lock of the node
+    that the Platform finds: a name and an address of one node share one lock."""
 
-    def __init__(self, profile: str, rate_limit: RateLimit | None = None) -> None:
-        """Make the server for the profile. It has no tools yet. Raises nothing."""
+    def __init__(self, profile: str, api: Platform, rate_limit: RateLimit | None = None) -> None:
+        """Make the server for the profile and the Platform. It has no tools yet. Raises nothing."""
         super().__init__("ktest-mcp", instructions=INSTRUCTIONS)
         self.profile = profile
+        self.api = api
         self.rate_limit = rate_limit
         self.node_locks = NodeLocks()
 
@@ -74,7 +76,7 @@ class AuditedServer(MCPServer):
                 self.rate_limit.count(name, time.monotonic())
             node = arguments.get("node")
             if name.startswith("node_") and isinstance(node, str):
-                async with self.node_locks.lock(node):
+                async with self.node_locks.lock(node_key(self.api, node)):
                     result = await super().call_tool(name, arguments, context)
             else:
                 result = await super().call_tool(name, arguments, context)
@@ -83,6 +85,20 @@ class AuditedServer(MCPServer):
         finally:
             args = json.dumps(arguments, default=str)[:AUDIT_LIMIT]
             log.info("call %s %s profile=%s %s size=%d", name, args, self.profile, outcome, size)
+
+
+def node_key(api: Platform, node: str) -> str:
+    """The key of the lock of a node: the name of the node that the Platform finds by its name or its
+    address.
+
+    Returns:
+        The name of the node. The value itself if the Platform has no such node: the tool then refuses
+        the call.
+
+    Raises:
+        Nothing."""
+    found = api.node(node)
+    return found.name if found is not None else node
 
 
 def answer_size(result: Any) -> int:
@@ -114,7 +130,7 @@ def build(
         K8sWriteTools: K8sWriteTools(api),
     }
     skip = set() if ci is not None else {"ci_build_log"}
-    server = AuditedServer(profile, RateLimit(rate_limit) if rate_limit else None)
+    server = AuditedServer(profile, api, RateLimit(rate_limit) if rate_limit else None)
     counts = []
     for cls in chosen.tools:
         names = [n for n in tool_names(cls) if n not in skip]
