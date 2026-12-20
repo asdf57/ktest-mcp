@@ -69,7 +69,11 @@ if words[:3] == ["sudo", "-n", "--"]:
 if words[:1] == ["timeout"]:
     words = words[4:]  # timeout -k 2 <seconds> <command>
 CAT = {"/proc/meminfo": "MemTotal:  2048 kB\\n", "/proc/loadavg": "0.1 0.2 0.3 1/2 3\\n"}
-LINKS = {"/sys/class/net/eth0/device/config": "/sys/devices/pci0000:00/0000:00:1f.6/config"}
+LINKS = {
+    "/sys/class/net/eth0/device/config": "/sys/devices/pci0000:00/0000:00:1f.6/config",
+    "/sys/class/net/eth0/mtu": "/sys/devices/pci0000:00/0000:00:1f.6/net/eth0/mtu",
+    "/etc/resolv.conf": "/run/systemd/resolve/stub-resolv.conf",
+}
 if words[:3] == ["realpath", "-e", "--"]:
     path = words[3]
     if path == "/var/log/missing":

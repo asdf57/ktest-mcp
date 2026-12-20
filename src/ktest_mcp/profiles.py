@@ -40,6 +40,8 @@ ALLOWED_FILE_PATHS = (
     "/etc/hostname",
     "/etc/hosts",
     "/etc/resolv.conf",
+    "/run/systemd/resolve/resolv.conf",  # the real path of /etc/resolv.conf with systemd-resolved
+    "/run/systemd/resolve/stub-resolv.conf",
     "/etc/cni/net.d/*.conflist",
     "/etc/cni/net.d/*.conf",
     "/etc/containerd/config.toml",
@@ -57,6 +59,7 @@ ALLOWED_FILE_PATHS = (
     "/proc/sys/net/bridge/*",
     "/sys/class/net/*",
     "/sys/devices/virtual/net/*",  # the real path of a virtual interface (veth, bridge, vxlan)
+    "/sys/devices/pci*/net/*",  # the real path of a physical interface; the PCI files (config, rom) are not under net/
     "/sys/devices/system/cpu/online",  # node_resources
     "/sys/fs/cgroup/*",
 )

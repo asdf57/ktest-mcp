@@ -350,6 +350,17 @@ class ReadOnlyWiredTest(SiteTestCase):
                 ReadTools(api, READ).node_file("w1", "/sys/class/net/eth0/device/config")
         self.assertEqual(self.node_commands(), [["realpath", "-e", "--", "/sys/class/net/eth0/device/config"]])
 
+    def test_a_physical_interface_and_systemd_resolv_conf_are_read(self) -> None:
+        with open_platform(self.options(), READ) as api:
+            read = ReadTools(api, READ)
+            for path, real in (
+                ("/sys/class/net/eth0/mtu", "/sys/devices/pci0000:00/0000:00:1f.6/net/eth0/mtu"),
+                ("/etc/resolv.conf", "/run/systemd/resolve/stub-resolv.conf"),
+            ):
+                read.node_file("w1", path)
+                self.assertIn(["realpath", "-e", "--", path], self.node_commands())
+                self.assertTrue(any(c[-1] == path and c[:1] == ["timeout"] for c in self.node_commands()), real)
+
     def test_a_blocking_file_ends_at_the_timeout(self) -> None:
         with open_platform(self.options(), READ) as api:
             with self.assertRaisesRegex(ToolError, "the end of the read of /var/log/fifo"):
