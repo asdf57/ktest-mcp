@@ -32,8 +32,9 @@ at start, for example `profile read: 20 tools (20 read)` (without a Concourse).
 | `k8s-write`      | the read tools and the write tools | it sends the changes of the write tools   |
 
 Each profile has `exclude_files`: the globs of the files that `node_file` refuses. Today both
-profiles exclude the same files (`SECRET_GLOBS` in `server.py`): keys, kubeconfigs, `/etc/shadow`,
-`/etc/sudoers*`, `/proc/<pid>/environ`, and other files that can hold a secret.
+profiles exclude the same files: keys, kubeconfigs, `/etc/shadow`, `/etc/sudoers*`,
+`/proc/<pid>/environ`, and other files that can hold a secret. To add or change a profile, edit
+`src/ktest_mcp/profiles.py`.
 
 The options:
 
@@ -293,6 +294,16 @@ Your part:
   or tokens, and the agent can read them.
 
 ## Development
+
+Layout of `src/ktest_mcp/`:
+
+- `server.py`: the command line, the server with its audit line, and `main`.
+- `profiles.py`: the profiles (`Profile`, `PROFILES`): the tool classes and `exclude_files`.
+- `tools.py`: the tools (`ReadTools`, `K8sWriteTools`).
+- `files.py`: the path rules of `node_file`.
+- `redact.py`: the kinds of `k8s_get` and `k8s_list`, and the removal of secret values.
+- `limits.py`: the largest values of the tools, the rate limit, and the lock of each node.
+- `http.py`: the HTTP mode: the address, the token, and the Host and Origin checks.
 
 ```sh
 make test    # ty, pylint, ruff format, and the unit tests with coverage

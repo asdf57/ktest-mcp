@@ -19,7 +19,8 @@ from unittest import mock
 from _fake import SiteTestCase
 from starlette.testclient import TestClient
 
-from ktest_mcp.server import build, http_address, http_app, loopback, read_token
+from ktest_mcp.http import http_address, http_app, loopback, read_token
+from ktest_mcp.server import build
 
 INITIALIZE = {
     "jsonrpc": "2.0",

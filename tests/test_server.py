@@ -14,23 +14,12 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ktest_api import Error, Event, Journal, JSONError, ReadOnlyError
-from ktest_mcp.server import (
-    CERTIFICATES,
-    PROFILES,
-    RateLimit,
-    REMOVED,
-    SECRET_GLOBS,
-    K8sWriteTools,
-    ReadTools,
-    ask,
-    build,
-    event_row,
-    file_refusal,
-    node_row,
-    open_platform,
-    redact,
-    tool_names,
-)
+from ktest_mcp.files import file_refusal
+from ktest_mcp.limits import RateLimit
+from ktest_mcp.profiles import PROFILES
+from ktest_mcp.redact import REMOVED, redact
+from ktest_mcp.server import build, open_platform
+from ktest_mcp.tools import CERTIFICATES, K8sWriteTools, ReadTools, ask, event_row, node_row, tool_names
 
 READ_NAMES = set(tool_names(ReadTools))
 WRITE_NAMES = set(tool_names(K8sWriteTools))
@@ -237,9 +226,10 @@ class ProfileTest(unittest.TestCase):
                 "*token*",
             ):
                 self.assertIn(glob, profile.exclude_files)
-        self.assertEqual(PROFILES["read"].exclude_files, SECRET_GLOBS)
-        self.assertEqual(PROFILES["k8s-write"].exclude_files, SECRET_GLOBS)
-        self.assertEqual(len(SECRET_GLOBS), 20)
+        self.assertEqual(PROFILES["read"].exclude_files, PROFILES["k8s-write"].exclude_files)
+        self.assertEqual(len(PROFILES["read"].exclude_files), 20)
+        self.assertEqual(PROFILES["read"].tools, (ReadTools,))
+        self.assertEqual(PROFILES["k8s-write"].tools, (ReadTools, K8sWriteTools))
 
     def test_node_file_reads_the_exclude_files_of_its_profile(self) -> None:
         api = mock.Mock()
