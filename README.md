@@ -1,12 +1,24 @@
 # ktest-mcp
 
-ktest-mcp is an MCP server. It gives an agent tools for a Kubernetes site: the nodes over SSH, the
-cluster through its API, and the logs of a Concourse build. The server only reads.
+ktest-mcp is an MCP server.
+It gives an agent tools for a Kubernetes site:
 
-ktest-mcp uses [ktest-api](https://github.com/asdf57/ktest-api), as
-[ktest](https://github.com/asdf57/ktest) does. It uses only the public API of ktest-api.
+- the nodes, over SSH,
+- the cluster, through its API,
+- the logs of a Concourse build.
 
-ktest-mcp needs Python 3.12, an Ansible inventory, SSH access to the nodes, and a kubeconfig.
+The server only reads.
+It has no tool that changes the site.
+
+ktest-mcp uses [ktest-api](https://github.com/asdf57/ktest-api), as [ktest](https://github.com/asdf57/ktest) does.
+It uses only the public API of ktest-api.
+
+ktest-mcp needs:
+
+- Python 3.12,
+- an Ansible inventory of the nodes,
+- SSH access to the nodes,
+- a kubeconfig of the cluster.
 
 ## Install
 
@@ -17,117 +29,207 @@ uv tool install git+ssh://git@github.com/asdf57/ktest-mcp.git
 ## Start the server
 
 ```sh
-ktest-mcp --inventory hosts.yaml --kubeconfig kubeconfig        # the profile read
+ktest-mcp --inventory hosts.yaml --kubeconfig kubeconfig
 ```
 
-### Profiles
+The server uses stdio by default.
+The client of the agent starts the server and talks to it through a pipe.
+
+`python -m ktest_mcp` is the same as `ktest-mcp`.
+
+### Options
+
+The site:
+
+- `--inventory FILE`: the Ansible inventory of the nodes. This option is necessary.
+- `--kubeconfig FILE`: the kubeconfig of the cluster. This option is necessary.
+- `--context NAME`: the context of the kubeconfig. The default is the `current-context` of the kubeconfig.
+
+The server does not read `$KTEST_INVENTORY` or `$KTEST_KUBECONFIG`.
+Give the two options.
+
+SSH:
+
+- `--user NAME`: the SSH user. The default user comes from the inventory.
+- `--ssh-key FILE`: the private key of the SSH user. The default is `$KTEST_SSH_KEY`. Without it, SSH uses the SSH agent.
+- `--known-hosts FILE`: SSH checks the host key of each node against this known_hosts file.
+  SSH refuses a node that is not in the file, or that has a different key.
+  Without this option, SSH does not check the host keys.
+
+Concourse (only for the tool `ci_build_log`):
+
+- `--concourse-url URL`: the Concourse. The server reads the password from `$CONCOURSE_PASSWORD`.
+- `--concourse-user NAME`: a local Concourse user that can only read. The default is `ktest`.
+- `--concourse-team NAME`: the team. The default is `main`.
+
+The profile:
+
+- `--profile NAME`: the profile. Today the only profile is `read` (the default).
+
+HTTP:
+
+- `--http HOST:PORT`: serve MCP over HTTP at `http://HOST:PORT/mcp`, not over stdio.
+  This is the streamable HTTP transport of MCP.
+  `--http 8080` uses the host `127.0.0.1`.
+- `--token-file FILE`: the file with the bearer token. See [HTTP mode](#http-mode).
+- `--allowed-host NAME`: a host name or address that the clients use for the server. See [HTTP mode](#http-mode).
+
+### HTTP mode
+
+Only the HTTP mode needs a token.
+In stdio mode, the client starts the server, and no other process can talk to it.
+
+The token:
+
+- With `--token-file`, each request must send the token as `Authorization: Bearer <token>`.
+- A request without the correct token gets 401. No tool runs.
+- Only the owner of the token file may have access to it (for example mode 600). Else the server does not start.
+- A host that is not loopback (for example `0.0.0.0`) needs a token file. Else the server does not start.
+
+The Host and Origin checks:
+
+- The server refuses a request with a `Host` header for an unknown host (421).
+- The server refuses a request with an `Origin` header for an unknown host (403).
+- Thus a web page in a browser cannot call the server (DNS rebinding).
+- The bind host and the localhost forms are always known.
+- `--allowed-host NAME` adds a known name or address. Give it without a port.
+- Give `--allowed-host` one time for each name.
+
+### The audit line
+
+The server writes one log line to stderr for each call of a tool.
+The line has:
+
+- the tool,
+- the arguments, each value cut to 60 characters,
+- the count of unknown arguments,
+- the profile,
+- `ok` or `error`,
+- the size of the answer.
+
+The server refuses an argument that the tool does not have, before the call.
+Thus a long value cannot push the other arguments out of the line.
+
+At start, the server writes the profile and the count of its tools to stderr.
+For example: `profile read: 20 tools (20 read)` (without a Concourse).
+
+## Profiles
 
 A profile holds each setting that decides what an agent may touch, and how much.
 
-The server selects one profile at start (`--profile`).
-
-The profile stays the same while the server runs.
-
-The server writes the profile and the count of its tools to stderr at start.
-For example: `profile read: 20 tools (20 read)` (without a Concourse).
+- The server selects one profile at start (`--profile`).
+- The profile stays the same while the server runs.
+- To add or change a profile, edit `src/ktest_mcp/profiles.py`.
+- Each entry of `PROFILES` gives each setting, and each field of `Limits`. The class `Profile` has no defaults.
 
 A profile has three settings:
 
 - `tools`: the tool classes. ktest-mcp decides which methods of ktest-api an agent can reach.
-- `limits`: a `ktest_api.Limits`. ktest-api enforces it. A refused call raises `Refused`, and nothing is sent.
-- `rate_limit`: the most calls of each tool in each minute (a sliding window of 60 seconds).
+- `limits`: a `ktest_api.Limits`. ktest-mcp holds the values. ktest-api enforces them.
+  A refused call raises `ktest_api.Refused`, and nothing goes to the node or to the API.
+- `rate_limit`: the most calls of each tool in each minute (a sliding window of 60 seconds). `None` is no limit.
 
-Today there is one profile: `read`.
+### The profile `read`
+
+Today `read` is the only profile.
 
 | Setting | `read` |
 |---------|--------|
-| `tools` | the read tools |
-| `limits.read_only` | `True`: the Kubernetes client refuses each change, and `exec`, `attach`, `portforward`, `proxy` |
-| `limits.kinds` | each kind of `k8s_get` and `k8s_list` (no Secret) |
+| `tools` | the read tools (`ReadTools`) |
+| `limits.read_only` | `True` |
+| `limits.kinds` | the kinds of `k8s_get` and `k8s_list` (no Secret) |
 | `limits.allowed_file_paths` | see the list below |
 | `limits.max_file_bytes` | 65536 |
 | `limits.max_items` | 500 |
 | `limits.max_entries` | 1000 |
 | `limits.max_log_bytes` | 1 MiB |
 | `limits.max_seconds` | 30 |
-| `rate_limit` | none |
+| `rate_limit` | `None` (no rate limit) |
 
-The `allowed_file_paths` of `read` (fnmatch patterns; `*` also matches `/`):
+With `read_only`, the Kubernetes client refuses each request that is not a GET.
+It also refuses a GET of `exec`, `attach`, `portforward` and `proxy`.
+
+### The allowed file paths
+
+`node_file` reads only a path that matches one of these patterns.
+The patterns are fnmatch patterns: `*` also matches `/`.
 
 ```
-/etc/os-release                /usr/lib/os-release           /etc/hosts
+/etc/os-release
+/usr/lib/os-release
 /etc/hostname
-/etc/resolv.conf               /run/systemd/resolve/resolv.conf
+/etc/hosts
+/etc/resolv.conf
+/run/systemd/resolve/resolv.conf
 /run/systemd/resolve/stub-resolv.conf
-/etc/cni/net.d/*.conflist      /etc/cni/net.d/*.conf
-/etc/containerd/config.toml    /etc/systemd/system/*.service /var/log/*
-/proc/meminfo                  /proc/loadavg                 /proc/cpuinfo
-/proc/pressure/*               /proc/sys/net/ipv4/ip_*       /proc/sys/net/ipv4/conf/*
-/proc/sys/net/ipv6/conf/*      /proc/sys/net/core/*          /proc/sys/net/netfilter/*
-/proc/sys/net/bridge/*         /sys/class/net/*              /sys/devices/virtual/net/*
-/sys/devices/pci*/net/*        /sys/devices/system/cpu/online /sys/fs/cgroup/*
+/etc/cni/net.d/*.conflist
+/etc/cni/net.d/*.conf
+/etc/containerd/config.toml
+/etc/systemd/system/*.service
+/var/log/*
+/proc/meminfo
+/proc/loadavg
+/proc/cpuinfo
+/proc/pressure/*
+/proc/sys/net/ipv4/ip_*
+/proc/sys/net/ipv4/conf/*
+/proc/sys/net/ipv6/conf/*
+/proc/sys/net/core/*
+/proc/sys/net/netfilter/*
+/proc/sys/net/bridge/*
+/sys/class/net/*
+/sys/devices/virtual/net/*
+/sys/devices/pci*/net/*
+/sys/devices/system/cpu/online
+/sys/fs/cgroup/*
 ```
 
-The meaning of each limit:
+Some entries are the real paths of other entries:
+
+- `/usr/lib/os-release` is the real path of `/etc/os-release` on Debian.
+- `/run/systemd/resolve/*` holds the real path of `/etc/resolv.conf` with systemd-resolved.
+- `/sys/devices/virtual/net/*` holds the real path of a virtual interface (veth, bridge, vxlan).
+- `/sys/devices/pci*/net/*` holds the real path of a physical interface.
+  The PCI files of the device (`config`, `rom`) are not under `net/`.
+
+### The limits
 
 - `max_file_bytes`: the most bytes of a file in one answer of `node_file`.
 - `max_items`: the most objects in one answer of `k8s_list`, `k8s_events`, `k8s_nodes` and `k8s_pods`.
 - `max_entries`: the most journal entries that a node sends (`journalctl -n`).
 - `max_log_bytes`: the most bytes of a pod log (`limitBytes`).
-- `max_seconds`: the longest time of each node command and each API request.
+- `max_seconds`: the longest time of each node command and each Kubernetes request.
 
-A tool call with a larger limit argument, or with no limit argument, gets the limit of the profile.
-The limit arguments are `max_items` and `max_entries`.
+The limit arguments of the tools are `max_items` and `max_entries`:
 
-A call over the `rate_limit` gets the error "rate limit: N calls per minute".
+- A call without a limit argument gets the limit of the profile.
+- A call with a larger value gets the limit of the profile.
+- A call with a smaller value gets that value.
 
-Each entry of `PROFILES` gives each setting and each field of `Limits`. The class `Profile` has no defaults.
+### The rate limit
 
-To add or change a profile, edit `src/ktest_mcp/profiles.py`.
+The rate limit is off in the profile `read`.
+There is no command line option for it.
+To set it, give `rate_limit` a number in `profiles.py`.
 
-### Options
-
-- `--inventory`: the Ansible inventory of the nodes. This option is necessary.
-- `--user`, `--ssh-key`: the SSH user and its private key. The default user comes from the
-  inventory. The default key is `$KTEST_SSH_KEY`; without it, SSH uses the agent.
-- `--known-hosts FILE`: SSH checks the host key of each node against this known_hosts file. It
-  refuses a node that is not in the file, or that has a different key. Without this option, SSH does
-  not check the host keys.
-- `--kubeconfig`, `--context`: the cluster. `--kubeconfig` is necessary. The default context is the
-  `current-context` of the kubeconfig.
-- `--concourse-url`, `--concourse-user`, `--concourse-team`: the Concourse for the tool
-  `ci_build_log`.
-- `--profile`: `read` (the default and today the only profile).
-- `--http HOST:PORT`: serve MCP over HTTP (the streamable HTTP transport of MCP) at
-  `http://HOST:PORT/mcp`, not over stdio. `--http 8080` uses the host `127.0.0.1`. Without
-  `--http`, the server uses stdio.
-- `--token-file PATH`: with `--http`, each request must send the token in this file as
-  `Authorization: Bearer <token>`. Else the server answers 401 and runs no tool. Only the owner of
-  the file may have access to it (for example mode 600). Else the server does not start. A host that
-  is not loopback (for example `0.0.0.0`) needs a token file.
-- `--allowed-host NAME`: with `--http`, a host name or address (without a port) that the clients
-  use for the server. The server refuses a request with a `Host` header for another host (421), and
-  a request with an `Origin` header for another host (403). Thus a web page in a browser cannot
-  call the server (DNS rebinding). The bind host and the localhost forms are always allowed. Give
-  the option one time for each name.
-
-`python -m ktest_mcp` is the same as `ktest-mcp`. The server writes a log line for each call of a
-tool to stderr: the tool, the arguments (each value at most 60 characters), the count of unknown
-arguments, the profile, `ok` or `error`, and the size of the answer. The server refuses an argument
-that the tool does not have.
+A call over the rate limit gets the error "rate limit: N calls per minute".
 
 ## Add the server to an agent
 
-The client of the agent starts the server as a command and talks to it over stdio. Use the same
-command and options in each client.
+The client of the agent starts the server as a command, and talks to it over stdio.
+Use the same command and options in each client.
 
-Claude Code:
+If the client does not find `ktest-mcp`, give its full path (for example `~/.local/bin/ktest-mcp`).
+
+### Claude Code
 
 ```sh
 claude mcp add ktest -- ktest-mcp --inventory /path/to/hosts.yaml --kubeconfig /path/to/kubeconfig
 ```
 
-opencode, in `opencode.json`:
+### opencode
+
+In `opencode.json`:
 
 ```json
 {
@@ -141,7 +243,9 @@ opencode, in `opencode.json`:
 }
 ```
 
-Codex, in `~/.codex/config.toml`:
+### Codex
+
+In `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.ktest]
@@ -149,7 +253,9 @@ command = "ktest-mcp"
 args = ["--inventory", "/path/to/hosts.yaml", "--kubeconfig", "/path/to/kubeconfig"]
 ```
 
-Cursor and Claude Desktop, in their MCP settings file:
+### Cursor and Claude Desktop
+
+In the MCP settings file (Cursor: `~/.cursor/mcp.json`; Claude Desktop: `claude_desktop_config.json`):
 
 ```json
 {
@@ -162,12 +268,15 @@ Cursor and Claude Desktop, in their MCP settings file:
 }
 ```
 
-To start the server from a checkout of ktest-mcp, without an install, use this command in place of
-`ktest-mcp`:
+### From a checkout
+
+To start the server from a checkout of ktest-mcp without an install, use this command in place of `ktest-mcp`:
 
 ```sh
 uv run --directory /path/to/ktest-mcp ktest-mcp --inventory /path/to/hosts.yaml --kubeconfig /path/to/kubeconfig
 ```
+
+### Ask questions
 
 Then ask questions in plain words. Examples:
 
@@ -191,18 +300,21 @@ Then ask questions in plain words. Examples:
 
 ## Run the server in a container
 
-Only the HTTP mode needs a token.
+The `Dockerfile` makes an image that serves MCP over HTTP on port 8080.
 
-The local setup (stdio) needs no token: the client starts the server and talks to it through a pipe.
+- One container serves one profile.
+- For two profiles, run two containers with different ports and different tokens.
+- The container runs as a user that is not root.
 
-The `Dockerfile` makes an image that serves MCP over HTTP on port 8080. One container serves one
-profile. For two profiles, run two containers with different ports and different tokens.
+### Build the image
 
-Build the image. Give your user ID, so that the container user can read the files that you mount:
+Give your user ID, so that the container user can read the files that you mount:
 
 ```sh
 docker build --build-arg UID="$(id -u)" -t ktest-mcp .
 ```
+
+### Make the token file
 
 Make a token file that only you can read:
 
@@ -211,21 +323,32 @@ head -c 32 /dev/urandom | base64 > token
 chmod 600 token
 ```
 
-Make a known_hosts file with the host key of each node. The container uses
-`StrictHostKeyChecking=yes`: it refuses a node that is not in the file. Copy the lines of the nodes
-from a known_hosts file that you trust:
+### Make the known_hosts file
+
+The image starts the server with `--known-hosts`.
+Thus SSH refuses a node that is not in the known_hosts file.
+
+Copy the lines of the nodes from a known_hosts file that you trust:
 
 ```sh
 for node in node1 node2; do ssh-keygen -F "$node" -f ~/.ssh/known_hosts | grep -v '^#'; done > known_hosts
 ```
 
-Or get the keys with `ssh-keyscan node1 node2 > known_hosts`. Then compare each fingerprint
-(`ssh-keygen -lf known_hosts`) with the fingerprint on the node (`ssh-keygen -lf
-/etc/ssh/ssh_host_ed25519_key.pub`). For a node on a port other than 22, the line starts with
-`[address]:port`.
+Or get the keys with `ssh-keyscan node1 node2 > known_hosts`.
+Then compare each fingerprint (`ssh-keygen -lf known_hosts`) with the fingerprint on the node.
+On the node, use `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
 
-Run the container. Mount the inventory, the SSH key, the known_hosts file, the kubeconfig and the
-token read-only, at the paths of the command of the image:
+For a node on a port other than 22, the line starts with `[address]:port`.
+
+### Run the container
+
+Mount these files read-only, at the paths of the command of the image:
+
+- the inventory,
+- the SSH key,
+- the known_hosts file,
+- the kubeconfig,
+- the token file.
 
 ```sh
 docker run -d --name ktest-mcp -p 127.0.0.1:8080:8080 -e PROFILE=read \
@@ -245,9 +368,11 @@ ktest-mcp --inventory /etc/ktest-mcp/inventory.yaml --ssh-key /etc/ktest-mcp/ssh
   --token-file /run/secrets/ktest-mcp-token --profile "${PROFILE:-read}"
 ```
 
-`PROFILE` selects the profile: `read` (the default). To use other options, give the
-full command after the image name. If the clients use a name for the server, add
-`--allowed-host <name>`.
+- `PROFILE` selects the profile: `read` (the default).
+- To use other options, give the full command after the image name.
+- If the clients use a name for the server, add `--allowed-host <name>`.
+
+### Connect a client
 
 The client sends the token in each request. For example, in Claude Code:
 
@@ -255,97 +380,208 @@ The client sends the token in each request. For example, in Claude Code:
 claude mcp add --transport http ktest http://127.0.0.1:8080/mcp --header "Authorization: Bearer $(cat token)"
 ```
 
-The agent must have no access to the container, to its files, or to Docker. With access to one of
-them, the agent can read the SSH key, the kubeconfig and the token, and go around the server.
+### Keep the agent out of the container
+
+The agent must have no access to the container, to its files, or to Docker.
+With such access, the agent can read the SSH key, the kubeconfig and the token.
+Then the agent can go around the server.
 
 ## The tools
 
-The profile `read` has the read tools. They read data and change nothing:
+The profile `read` has the read tools.
+They read data and change nothing.
 
-- On a node: the journal and the kernel log by time range or by text, the common kernel problems,
-  the boots, the memory, the load and the pressure, the filesystems, the Kubernetes certificates,
-  files, the processes and their states, the packages, the systemd units and their start order,
-  the network interfaces, the iptables rules, and the containers.
-- In the cluster: the nodes and their conditions, the events, the pods, and the pod logs. A pod log
-  can also be the log before the last restart. `k8s_get` and `k8s_list` read the objects of a fixed
-  list of kinds: Pod, Node, Namespace, Deployment, DaemonSet, StatefulSet, ReplicaSet, Service,
-  Endpoints, Event, ConfigMap, Job, CronJob, PersistentVolume, PersistentVolumeClaim, StorageClass,
-  Ingress, NetworkPolicy, ServiceAccount, Lease and CustomResourceDefinition. Secret is not in the
-  list.
-- In CI: the log of a Concourse build or of a rerun (`ci_build_log`). The tool gives the last
-  `lines` lines, or `lines` lines from the line `start`. With `match`, it gives only the lines that
-  contain that text. It reads at most 200 MB of the log. The tool is available only if the server
-  starts with `--concourse-url` and `--concourse-user`. The server reads the password from
-  `$CONCOURSE_PASSWORD`, so the agent and the process list do not see it.
+### On a node
+
+- `nodes`: the nodes of the site. Start here.
+- `node_journal`: the journal and the kernel log, by unit, time range, text or priority.
+- `node_kernel_problems`: the common kernel problems (hung tasks, OOM kills, Oops, lockups, I/O errors).
+- `node_journal_boots`: the boots in the journal.
+- `node_resources`: the memory, the load and the pressure.
+- `node_filesystems`: the filesystems and their use.
+- `node_certificates`: the Kubernetes certificates and their end dates.
+- `node_file`: a file in the allowed file paths.
+- `node_processes`: the processes and their states.
+- `node_packages`: the dpkg packages.
+- `node_units`: the systemd units and their start order.
+- `node_interfaces`: the network interfaces.
+- `node_iptables`: the iptables rules.
+- `node_containers`: the containers of the container runtime.
+
+### In the cluster
+
+- `k8s_nodes`: the nodes and their conditions.
+- `k8s_events`: the events.
+- `k8s_pods`: the pods.
+- `k8s_logs`: the log of a container. It can also be the log before the last restart.
+- `k8s_get`, `k8s_list`: the objects of a fixed list of kinds.
+
+The kinds of `k8s_get` and `k8s_list`:
+Pod, Node, Namespace, Deployment, DaemonSet, StatefulSet, ReplicaSet, Service, Endpoints, Event, ConfigMap,
+Job, CronJob, PersistentVolume, PersistentVolumeClaim, StorageClass, Ingress, NetworkPolicy, ServiceAccount,
+Lease and CustomResourceDefinition.
+
+Secret is not in the list.
+
+### In CI
+
+`ci_build_log` gives the log of a Concourse build, or of a rerun.
+
+- It gives the last `lines` lines, or `lines` lines from the line `start`.
+- With `match`, it gives only the lines that contain that text.
+- It reads at most 200 MB of the log.
+
+The tool is available only if the server starts with `--concourse-url`.
+The server reads the password from `$CONCOURSE_PASSWORD`.
+Thus the agent and the process list do not see the password.
 
 ## How the tools are hardened
 
-The server connects with the access that you give it. This can be root. These rules keep the agent
-inside the tools:
+The server connects with the access that you give it. This can be root.
+These rules keep the agent inside the tools.
 
-- **No node.run().** No tool reaches `node.run()` or another arbitrary command.
-  ktest-api cannot judge an arbitrary command, so Limits cannot make it safe.
-  Thus ktest-mcp never gives one to an agent.
-  `tests/test_no_run.py` fails if the tool code calls `.run(`, `run_command` or `subprocess`, or holds `sh -c` or `shell`.
-- **The line between ktest-api and ktest-mcp.** ktest-api enforces the `Limits` of the profile: the Kubernetes requests, the file reads, the sizes and the times.
-  ktest-mcp decides which methods of ktest-api an agent can reach.
-  ktest-mcp keeps the rate limit, the lock of each node, the length of a search text and the removal of secret values.
-- **A read-only client.** The Kubernetes client refuses each request that is not a GET (`Limits.read_only`).
-  It also refuses a GET of `exec`, `attach`, `portforward` and `proxy`.
-  A test makes a write through the client of the profile `read`, and fails if the write is not refused.
-- **Closed kinds.** The client sends a request only for the `kinds` of the profile. Secret is not one of them.
-  The client refuses a Secret before it sends a request.
-- **No shell.** A value from the agent goes to a node only as one argument of an exact command.
-  A test gives each parameter of each tool hostile values: shell code, options, `..`, `%2F`, `?`, `#`, `,`, a very long text, a line break, a quote, and Unicode control characters.
-  The test fails if a value gets to a shell, is split into two arguments, or is an option that is not `--flag=<value>`.
-  The test also fails if a request goes to the API with a method other than GET, or to `exec`, `attach`, `portforward` or `proxy`.
-- **Exact commands.** A test runs each read tool against a fake site.
-  It compares each command and each API request with the exact command or request in the test, also the `sudo` prefix.
-- **Literal values.** The tools take names and literal text, not regular expressions.
-  ktest-api checks the form of each value before it sends the value.
-  A node name in a field selector is escaped. See
-  [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.md) in the
-  documentation of ktest-api.
-- **node_file without sudo.** `node_file` calls `node.file()` of ktest-api, as the SSH user, without sudo.
-  The path must be absolute and normalized (no `.`, `..` or `//`), and match an `allowed_file_paths` pattern.
-  ktest-api resolves the path with `realpath -e -- <path>`, and the real path must also match a pattern.
-  Thus `/sys/class/net/eth0/device/config` (a symlink to a PCI device) is refused.
-  The list is narrow: some reads under `/proc` and `/sys` have side effects (an automount, a new device).
-  The read is `timeout -k 2 10 head -c <max_file_bytes + 1> -- <path>`: the node ends a read that blocks (a FIFO).
-  The permissions of the SSH user are the other limit.
-- **Removed values.** `k8s_get` and `k8s_list` remove the value of each env variable and of each `httpHeaders` entry of a probe (also in pod templates).
-  They give only the keys of the `data` and `binaryData` of a ConfigMap, and of the `parameters` of a StorageClass.
-  They remove the annotation `kubectl.kubernetes.io/last-applied-configuration`.
-- **One call at a time on a node.** A node tool (`node_*`) runs alone on its node.
-  A second call for the same node waits until the first call ends.
-  A name that is not a node of the site gets no lock: the tool refuses it.
-- **Limited answers.** The limits apply where the data is, so less data comes to the server:
-  `journalctl -n`, the `limit` of an API list, the `limitBytes` of a pod log, and `head -c` of a file.
-- **An honest audit line.** The server refuses an argument that a tool does not have, before the call.
-  It cuts each value in the log line, not the whole line. Thus a long value cannot hide the other arguments.
-- **Only the public API.** ktest-mcp uses only the public API of ktest-api. A test fails if the
-  code imports a private part.
+### The rule: no node.run()
 
-Your part:
+No tool reaches `node.run()`, or another arbitrary command. This rule has no exceptions.
 
-- Give the agent only the MCP tools. Deny the shell, the file tools and the web tools. An agent with
-  a shell can go around the server. For example, in Claude Code:
-  `claude --allowedTools "mcp__ktest__*" --disallowedTools "Bash,Read,Edit,Write,WebFetch,WebSearch"`.
-  In opencode, set `"tools": {"bash": false, "edit": false, "write": false, "webfetch": false}`.
+- ktest-api cannot judge an arbitrary command.
+- Thus `Limits` cannot make an arbitrary command safe.
+- Thus ktest-mcp never gives one to an agent.
+
+`tests/test_no_run.py` enforces the rule. It fails if the tool code:
+
+- calls `.run(` or `run_command`,
+- imports or names `subprocess`,
+- holds the text `sh -c` or `shell`.
+
+### The line between ktest-api and ktest-mcp
+
+ktest-api enforces the `Limits` of the profile:
+
+- the Kubernetes requests (read-only, the kinds),
+- the file reads (the allowed file paths),
+- the sizes and the times.
+
+ktest-mcp decides which methods of ktest-api an agent can reach.
+
+ktest-mcp also keeps:
+
+- the rate limit,
+- the lock of each node,
+- the length of a search text (at most 200 characters),
+- the removal of secret values,
+- the audit line.
+
+### A read-only client
+
+- The Kubernetes client refuses each request that is not a GET (`Limits.read_only`).
+- It also refuses a GET of `exec`, `attach`, `portforward` and `proxy`.
+- A test makes a write through the client of the profile `read`. The test fails if the client does not refuse it.
+
+### Closed kinds
+
+- The client sends a request only for the `kinds` of the profile.
+- Secret is not one of them.
+- The client refuses a Secret before it sends a request.
+
+### No shell
+
+A value from the agent goes to a node only as one argument of an exact command.
+
+A test gives each parameter of each tool hostile values:
+shell code, options, `..`, `%2F`, `?`, `#`, `,`, a very long text, a line break, a quote, and Unicode control characters.
+
+The test fails if:
+
+- a value gets to a shell,
+- a value is split into two arguments,
+- a value is an option that is not `--flag=<value>`,
+- a request goes to the API with a method other than GET,
+- a request goes to `exec`, `attach`, `portforward` or `proxy`.
+
+### Exact commands
+
+A test runs each read tool against a fake site.
+It compares each command and each API request with the exact command or request in the test.
+The comparison includes the `sudo` prefix.
+
+### Literal values
+
+- The tools take names and literal text, not regular expressions.
+- ktest-api checks the form of each value before it sends the value.
+- A node name in a field selector is escaped.
+
+See [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.md) in the documentation of ktest-api.
+
+### node_file without sudo
+
+`node_file` calls `node.file()` of ktest-api, as the SSH user, without sudo.
+
+- The path must be absolute and normalized (no `.`, `..` or `//`).
+- The path must match a pattern of `allowed_file_paths`.
+- ktest-api resolves the path with `realpath -e -- <path>`. The real path must also match a pattern.
+- Thus `/sys/class/net/eth0/device/config` (a symlink to a PCI device) is refused.
+- The list is narrow: some reads under `/proc` and `/sys` have side effects (an automount, a new device).
+- The read is `timeout -k 2 10 head -c <max_file_bytes + 1> -- <path>`. Thus the node ends a read that blocks (a FIFO).
+- The permissions of the SSH user are the other limit.
+
+### Removed values
+
+`k8s_get` and `k8s_list` remove values that can hold a secret:
+
+- the value of each env variable (also in pod templates),
+- the value of each `httpHeaders` entry of a probe,
+- the `data` and `binaryData` of a ConfigMap (only the keys stay),
+- the `parameters` of a StorageClass (only the keys stay),
+- the annotation `kubectl.kubernetes.io/last-applied-configuration`.
+
+### One call at a time on a node
+
+- A node tool (`node_*`) runs alone on its node.
+- A second call for the same node waits until the first call ends.
+- A name and an address of one node share one lock.
+- A name that is not a node of the site gets no lock. The tool refuses it.
+
+### Limited answers
+
+The limits apply where the data is, so less data comes to the server:
+
+- `journalctl -n` for the journal,
+- the `limit` of an API list,
+- the `limitBytes` of a pod log,
+- `head -c` for a file.
+
+### An honest audit line
+
+- The server refuses an argument that a tool does not have, before the call.
+- The server cuts each value in the log line, not the whole line.
+- Thus a long value cannot hide the other arguments.
+
+### Only the public API
+
+ktest-mcp uses only the public API of ktest-api.
+`tests/test_imports.py` fails if the code imports a private part.
+
+### Your part
+
+- Give the agent only the MCP tools.
+- Deny the shell, the file tools and the web tools. An agent with a shell can go around the server.
+  - In Claude Code: `claude --allowedTools "mcp__ktest__*" --disallowedTools "Bash,Read,Edit,Write,WebFetch,WebSearch"`.
+  - In opencode: set `"tools": {"bash": false, "edit": false, "write": false, "webfetch": false}`.
 - Keep the SSH key and the kubeconfig of the server where the agent cannot read them.
 - Use an SSH user that is not root. Then the permissions of the node also limit `node_file`.
-- Read-only does not mean free of secrets. Logs, journals, files and objects can contain passwords
-  or tokens, and the agent can read them.
+- Read-only does not mean free of secrets.
+  Logs, journals, files and objects can contain passwords or tokens, and the agent can read them.
 
 ## Development
 
-Layout of `src/ktest_mcp/`:
+The layout of `src/ktest_mcp/`:
 
 - `server.py`: the command line, the server with its audit line, and `main`.
-- `profiles.py`: the profiles (`Profile`, `PROFILES`): each setting that decides what an agent may touch.
-- `tools.py`: the tools (`ReadTools`).
+- `profiles.py`: the profiles (`Profile`, `PROFILES`) and the allowed file paths.
+- `tools.py`: the tools (`ReadTools`) and the instructions for the agent.
 - `redact.py`: the kinds of `k8s_get` and `k8s_list`, and the removal of secret values.
-- `limits.py`: the limits that ktest-mcp enforces itself: the rate limit, and the lock of each node.
+- `limits.py`: the limits that ktest-mcp enforces itself: the length of a search text, the rate limit, and the lock of each node.
 - `http.py`: the HTTP mode: the address, the token, and the Host and Origin checks.
 
 ```sh

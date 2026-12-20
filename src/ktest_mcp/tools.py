@@ -208,11 +208,12 @@ class ReadTools:
         return {"matched": j.matched, "entries": as_dicts(j.entries)}
 
     def node_file(self, node: str, path: str) -> dict[str, Any]:
-        """The content of a file on a node, in the paths of the profile: /etc, /var/log, /proc/sys, and a few
-        files under /proc and /sys. A sysctl is also a file. The tool reads as the SSH user, without sudo. It
-        refuses the files that the profile excludes (keys, kubeconfigs, /etc/shadow, ...), and a symlink to
-        a path outside the profile. The answer has at most the max_file_bytes of the profile: truncated
-        tells if the file is longer. A read that does not end in 10 seconds (a FIFO) fails.
+        """The content of a file on a node. A sysctl is also a file.
+        - The path must be absolute and match an allowed path of the profile (for example /etc/hosts,
+          /var/log/*, /proc/sys/net/ipv4/ip_forward, /sys/class/net/*). The real path of a symlink must also match.
+        - The tool reads as the SSH user, without sudo.
+        - The answer has at most the max_file_bytes of the profile. truncated tells if the file is longer.
+        - A read that does not end in 10 seconds (a FIFO) fails.
 
         Returns:
             exists=false if the file does not exist. Else exists=true, truncated and the content.
@@ -306,8 +307,8 @@ class ReadTools:
         }
 
     def node_filesystems(self, node: str, pseudo: bool = False) -> list[dict[str, Any]]:
-        """The mounted filesystems of a node with their size, use and inodes, in bytes. all=false leaves
-        out tmpfs, overlay and the other filesystems that use no disk; pseudo=true keeps them.
+        """The mounted filesystems of a node with their size, use and inodes, in bytes. By default it leaves
+        out tmpfs, overlay and the other filesystems that use no disk. pseudo=true keeps them.
 
         Returns:
             One row for each mount, with used_percent (0 if the size is 0).
@@ -404,8 +405,9 @@ class ReadTools:
         return as_dicts(ask(self._node(node).systemd.unit_timeline))
 
     def k8s_get(self, kind: ReadKind, name: str, namespace: str | None = None) -> dict[str, Any] | None:
-        """One Kubernetes object of a kind in the list (no Secrets). The values of env variables, the data of
-        a ConfigMap (the keys stay) and the last-applied annotation are removed.
+        """One Kubernetes object of a kind in the list (no Secret). The tool removes the values that can hold
+        a secret: env values, probe httpHeaders values, the data of a ConfigMap and the parameters of a
+        StorageClass (the keys stay), and the last-applied annotation.
 
         Returns:
             The object, or null if it does not exist.
@@ -426,7 +428,7 @@ class ReadTools:
         field_selector: str | None = None,
         max_items: int | None = None,
     ) -> dict[str, Any]:
-        """The Kubernetes objects of a kind in the list (no Secrets), in one namespace or in all namespaces:
+        """The Kubernetes objects of a kind in the list (no Secret), in one namespace or in all namespaces:
         the first max_items (the API sends only these). The values are removed as in k8s_get. The profile
         has a limit: a larger value or no value gives the limit.
 
@@ -462,7 +464,7 @@ class ReadTools:
 
         Raises:
             ToolError: tail is less than 1; a name has a wrong form; the API refuses the call. A failure of
-                ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
+                ktest-api (the API, the time) also gives a ToolError with its message."""
         if tail < 1:
             raise ToolError("tail must be 1 or more")
         return ask(self.api.k8s.logs, namespace, pod, container=container, tail=tail, previous=previous)
@@ -485,7 +487,7 @@ class ReadTools:
 
         Raises:
             ToolError: max_items is less than 1; a name has a wrong form; the API refuses the call. A failure
-                of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
+                of ktest-api (the API, the time) also gives a ToolError with its message."""
         events = ask(
             self.api.k8s.events,
             namespace=namespace,
@@ -505,8 +507,8 @@ class ReadTools:
             each node.
 
         Raises:
-            ToolError: max_items is less than 1; the API refuses the call. A failure of ktest-api (SSH, a
-                command, the API, the time) also gives a ToolError with its message."""
+            ToolError: max_items is less than 1; the API refuses the call. A failure of ktest-api (the
+                API, the time) also gives a ToolError with its message."""
         nodes = ask(self.api.k8s.nodes, limit=max_items)
         return {"more": self._more(len(nodes), max_items), "items": [node_row(n) for n in nodes]}
 
@@ -527,7 +529,7 @@ class ReadTools:
 
         Raises:
             ToolError: max_items is less than 1; a namespace, a selector or a node name has a wrong form; the
-                API refuses the call. A failure of ktest-api (SSH, a command, the API, the time) also gives a
+                API refuses the call. A failure of ktest-api (the API, the time) also gives a
                 ToolError with its message."""
         pods = ask(self.api.k8s.pods, namespace=namespace, selector=selector, node=node, limit=max_items)
         rows = [{k: v for k, v in dataclasses.asdict(p).items() if k != "raw"} for p in pods]
@@ -557,8 +559,8 @@ class ReadTools:
 
         Raises:
             ToolError: the server has no Concourse; lines or start is less than 1; Concourse refuses the call
-                or the log stream breaks. A failure of ktest-api (SSH, a command, the API,
-                the time) also gives a ToolError with its message."""
+                or the log stream breaks. A failure of ktest-api (Concourse, the time) also gives a
+                ToolError with its message."""
         if self.ci is None:
             raise ToolError("the server has no Concourse")
         if lines < 1:

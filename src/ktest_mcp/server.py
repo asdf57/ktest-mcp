@@ -1,16 +1,27 @@
-"""An MCP server that gives an agent tools on a site. It uses the public API of ktest-api.
+"""An MCP server that gives an agent read tools. It uses the public API of ktest-api.
 
-    ktest-mcp --inventory hosts.yaml [--profile read] [--http HOST:PORT]
+    ktest-mcp --inventory hosts.yaml --kubeconfig kubeconfig [--profile read] [--http HOST:PORT]
 
-The server talks MCP over stdio, or with --http over the streamable HTTP transport (path /mcp). Over
-HTTP, --token-file gives a bearer token that each request must send. A host that is not loopback needs
-the token. The server refuses a request whose Host or Origin header names a host that is not the bind
-host, a localhost form, or an --allowed-host: a web page in a browser cannot call it (DNS rebinding).
+Transport:
+- The server talks MCP over stdio.
+- With --http, it uses the streamable HTTP transport (path /mcp).
 
-The server offers the tools of one profile (profiles.py). The Limits of the profile go to the Platform
-of ktest-api: in the profile "read" (the default), the Kubernetes client is read-only. The server is the
-limit. Give the agent only these tools: no shell, no file tools, no web. Each call of a tool goes to
-stderr: the tool, the arguments, the profile and the size of the answer.
+HTTP:
+- --token-file gives a bearer token that each request must send.
+- A host that is not loopback needs the token.
+- The server refuses a request whose Host or Origin header names an unknown host.
+  The known hosts are the bind host, the localhost forms and each --allowed-host.
+  Thus a web page in a browser cannot call the server (DNS rebinding).
+
+Profile:
+- The server offers the tools of one profile (profiles.py).
+- The Limits of the profile go to the Platform of ktest-api. ktest-api enforces them.
+- In the profile "read" (the default), the Kubernetes client is read-only.
+
+The server is the limit. Give the agent only these tools: no shell, no file tools, no web.
+
+Each call of a tool writes one line to stderr: the tool, the arguments, the profile, the outcome and
+the size of the answer.
 """
 
 import argparse
@@ -46,13 +57,17 @@ AUDIT_VALUE = 60  # characters of each argument value in the log line of a call
 
 
 class AuditedServer(MCPServer):
-    """An MCPServer that writes one log line for each call of a tool: the tool, the arguments (each value
-    at most AUDIT_VALUE characters, as JSON), the profile, the outcome and the characters of the answer.
-    It refuses an argument that the tool does not have, before the call: thus a long argument cannot push
-    the other arguments out of the line. With a RateLimit, it refuses a call over the limit. A node tool
-    (node_*) runs alone on its node: the calls for one node wait for each other, so heavy reads do not
-    pile up. The lock is the lock of the node that the Platform finds: a name and an address of one node
-    share one lock. A name that is not a node gets no lock: the tool refuses it."""
+    """An MCPServer that writes one log line for each call of a tool.
+
+    The line has the tool, the arguments (each value at most AUDIT_VALUE characters, as JSON), the count
+    of unknown arguments, the profile, the outcome and the characters of the answer.
+
+    - It refuses an argument that the tool does not have, before the call.
+      Thus a long argument cannot push the other arguments out of the line.
+    - With a RateLimit, it refuses a call over the limit.
+    - A node tool (node_*) runs alone on its node. The calls for one node wait for each other.
+    - The lock is the lock of the node that the Platform finds. A name and an address of one node share one lock.
+    - A name that is not a node gets no lock. The tool refuses it."""
 
     def __init__(self, profile: str, api: Platform, rate_limit: RateLimit | None = None) -> None:
         """Make the server for the profile and the Platform. It has no tools yet. Raises nothing."""
@@ -133,9 +148,12 @@ def answer_size(result: Any) -> int:
 
 
 def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | None = None) -> MCPServer:
-    """Make the server with the tools and the settings of the profile. name is the name of the profile
-    for the log. Without a Concourse: no ci_build_log. With the rate_limit of the profile, each tool takes
-    at most that many calls per minute. It logs the count of the tools.
+    """Make the server with the tools and the settings of the profile.
+
+    - name is the name of the profile for the log.
+    - Without a Concourse, the server has no ci_build_log.
+    - With the rate_limit of the profile, each tool takes at most that many calls per minute.
+    - It logs the count of the tools.
 
     Returns:
         The MCPServer. It does not run yet.
@@ -198,7 +216,7 @@ def open_platform(a: argparse.Namespace, profile: Profile) -> Platform:
 
 
 def main() -> None:
-    """Read the command line and run the server on stdio until the agent closes it. A wrong argument
+    """Read the command line and run the server on stdio (or HTTP with --http) until it stops. A wrong argument
     stops the program with the usage text (exit code 2).
 
     Raises:

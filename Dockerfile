@@ -2,9 +2,15 @@
 #
 #   docker build --build-arg UID="$(id -u)" -t ktest-mcp .
 #
-# The container runs as a user that is not root (UID, default 10001). Mount the inventory, the SSH key,
-# the known_hosts file, the kubeconfig and the token read-only. SSH refuses a node that is not in the
-# known_hosts file. They must be readable by that user. See the README.
+# The container runs as a user that is not root (UID, default 10001).
+#
+# Mount these files read-only:
+#   the inventory, the SSH key, the known_hosts file, the kubeconfig and the token file.
+# The container user must be able to read them.
+#
+# SSH refuses a node that is not in the known_hosts file.
+# The agent must have no access to the container, to its files, or to Docker.
+# See the README.
 FROM python:3.12-slim
 
 ARG UID=10001
