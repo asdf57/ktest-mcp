@@ -192,14 +192,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="ktest-mcp", description=__doc__.split("\n\n", maxsplit=1)[0])
     parser.add_argument("--inventory", required=True, help="the Ansible inventory of the nodes")
     parser.add_argument("--user", help="the SSH user (default: from the inventory)")
-    parser.add_argument("--ssh-key", help="the private SSH key of that user")
+    parser.add_argument("--ssh-key", help="the private SSH key of that user (default: $KTEST_SSH_KEY, else the agent)")
     parser.add_argument(
         "--known-hosts",
         metavar="FILE",
         help="check the SSH host keys against this known_hosts file, and refuse other hosts "
         "(default: no check of the host keys)",
     )
-    parser.add_argument("--kubeconfig", help="default: $KUBECONFIG, then ~/.kube/config")
+    parser.add_argument("--kubeconfig", required=True, help="the kubeconfig of the cluster")
     parser.add_argument("--context", help="the context of the kubeconfig")
     parser.add_argument("--concourse-url", help="a Concourse for the tool ci_build_log (password: $CONCOURSE_PASSWORD)")
     parser.add_argument("--concourse-user", default="ktest", help="a local Concourse user that can only read")

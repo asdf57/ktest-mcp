@@ -965,7 +965,7 @@ wheels = [
 [[package]]
 name = "ktest-api"
 version = "0.1.0"
-source = { git = "ssh://git@github.com/asdf57/ktest-api.git?rev=main#cfcf24d1b5eb4363a9b7968b0401acd07498c82f" }
+source = { git = "ssh://git@github.com/asdf57/ktest-api.git?rev=main#5216dae6da594726cc98f90b3a50c688e1ed9d9d" }
 dependencies = [
     { name = "ansible-core", version = "2.21.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13'" },
     { name = "ansible-core", version = "2.22.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },

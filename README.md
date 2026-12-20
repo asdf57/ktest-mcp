@@ -18,8 +18,8 @@ uv tool install git+ssh://git@github.com/asdf57/ktest-mcp.git
 ## Start the server
 
 ```sh
-ktest-mcp --inventory hosts.yaml                          # the profile read
-ktest-mcp --inventory hosts.yaml --profile k8s-write      # also the Kubernetes write tools
+ktest-mcp --inventory hosts.yaml --kubeconfig kubeconfig                         # the profile read
+ktest-mcp --inventory hosts.yaml --kubeconfig kubeconfig --profile k8s-write      # also the write tools
 ```
 
 A profile is a fixed set of tools and a list of files that `node_file` refuses. The profile stays
@@ -40,15 +40,15 @@ The options:
 
 - `--inventory`: the Ansible inventory of the nodes. This option is necessary.
 - `--user`, `--ssh-key`: the SSH user and its private key. The default user comes from the
-  inventory.
+  inventory. The default key is `$KTEST_SSH_KEY`; without it, SSH uses the agent.
 - `--rate-limit N`: each tool takes at most N calls in each minute (a sliding window of 60
   seconds). A call over the limit gets the error "rate limit: N calls per minute". The default is no
   limit.
 - `--known-hosts FILE`: SSH checks the host key of each node against this known_hosts file. It
   refuses a node that is not in the file, or that has a different key. Without this option, SSH does
   not check the host keys.
-- `--kubeconfig`, `--context`: the cluster. The default kubeconfig is `$KUBECONFIG`, then
-  `~/.kube/config`.
+- `--kubeconfig`, `--context`: the cluster. `--kubeconfig` is necessary. The default context is the
+  `current-context` of the kubeconfig.
 - `--concourse-url`, `--concourse-user`, `--concourse-team`: the Concourse for the tool
   `ci_build_log`.
 - `--profile`: `read` (the default) or `k8s-write`.
@@ -77,8 +77,8 @@ command and options in each client.
 Claude Code:
 
 ```sh
-claude mcp add ktest -- ktest-mcp --inventory /path/to/hosts.yaml
-claude mcp add ktest-write -- ktest-mcp --inventory /path/to/hosts.yaml --profile k8s-write
+claude mcp add ktest -- ktest-mcp --inventory /path/to/hosts.yaml --kubeconfig /path/to/kubeconfig
+claude mcp add ktest-write -- ktest-mcp --inventory /path/to/hosts.yaml --kubeconfig /path/to/kubeconfig --profile k8s-write
 ```
 
 To give an agent the write tools, give it a client entry with `--profile k8s-write`.
@@ -91,7 +91,7 @@ opencode, in `opencode.json`:
   "mcp": {
     "ktest": {
       "type": "local",
-      "command": ["ktest-mcp", "--inventory", "/path/to/hosts.yaml"]
+      "command": ["ktest-mcp", "--inventory", "/path/to/hosts.yaml", "--kubeconfig", "/path/to/kubeconfig"]
     }
   }
 }
@@ -102,7 +102,7 @@ Codex, in `~/.codex/config.toml`:
 ```toml
 [mcp_servers.ktest]
 command = "ktest-mcp"
-args = ["--inventory", "/path/to/hosts.yaml"]
+args = ["--inventory", "/path/to/hosts.yaml", "--kubeconfig", "/path/to/kubeconfig"]
 ```
 
 Cursor and Claude Desktop, in their MCP settings file:
@@ -112,7 +112,7 @@ Cursor and Claude Desktop, in their MCP settings file:
   "mcpServers": {
     "ktest": {
       "command": "ktest-mcp",
-      "args": ["--inventory", "/path/to/hosts.yaml"]
+      "args": ["--inventory", "/path/to/hosts.yaml", "--kubeconfig", "/path/to/kubeconfig"]
     }
   }
 }
@@ -122,7 +122,7 @@ To start the server from a checkout of ktest-mcp, without an install, use this c
 `ktest-mcp`:
 
 ```sh
-uv run --directory /path/to/ktest-mcp ktest-mcp --inventory /path/to/hosts.yaml
+uv run --directory /path/to/ktest-mcp ktest-mcp --inventory /path/to/hosts.yaml --kubeconfig /path/to/kubeconfig
 ```
 
 Then ask questions in plain words. Examples:
