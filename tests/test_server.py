@@ -13,7 +13,7 @@ from _fake import SiteTestCase
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ktest_api import Error, Event, Journal, JSONError, ReadOnlyError
+from ktest_api import Error, Event, Journal, JSONError, K8sNode, ReadOnlyError
 from ktest_mcp.files import file_refusal
 from ktest_mcp.limits import RateLimit
 from ktest_mcp.profiles import PROFILES
@@ -350,13 +350,30 @@ class ServerTest(unittest.TestCase):
         }
         self.assertEqual(event_row(Event.from_raw(event))["object"], "Pod/ns/p")
         self.assertEqual(event_row(Event.from_raw(event))["count"], 1)
-        node = {
+        node: dict[str, Any] = {
             "metadata": {"name": "n1"},
             "spec": {"unschedulable": True},
             "status": {"conditions": [{"type": "Ready", "status": "True"}]},
         }
-        row = node_row(node)
+        row = node_row(K8sNode.from_raw(node))
         self.assertEqual((row["unschedulable"], row["conditions"][0]["status"], row["taints"]), (True, "True", []))
+        full = {
+            "metadata": {"name": "n1"},
+            "spec": {"taints": [{"key": "k", "effect": "NoSchedule"}]},
+            "status": {
+                "conditions": [
+                    {"type": "Ready", "status": "True", "reason": "KubeletReady", "lastTransitionTime": "t2"}
+                ],
+                "nodeInfo": {"osImage": "Debian 13", "kubeletVersion": "v1.34.1"},
+            },
+        }
+        row = node_row(K8sNode.from_raw(full))
+        self.assertEqual(row["taints"], [{"key": "k", "value": "", "effect": "NoSchedule"}])
+        self.assertEqual(
+            row["conditions"][0],
+            {"type": "Ready", "status": "True", "reason": "KubeletReady", "lastTransitionTime": "t2"},
+        )
+        self.assertEqual((row["os"], row["kubelet"]), ("Debian 13", "v1.34.1"))
 
     def test_ktest_error_goes_to_the_agent(self) -> None:
         with self.assertRaisesRegex(ToolError, "no permission"):

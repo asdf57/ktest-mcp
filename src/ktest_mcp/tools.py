@@ -10,7 +10,7 @@ from typing import Any, Literal, ParamSpec, TypeVar
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ktest_api import Error, Event, JSONError, Node, Platform, RestartKind, Table, concourse
+from ktest_api import Error, Event, JSONError, K8sNode, Node, Platform, RestartKind, Table, concourse
 
 from .files import FILE_LIMIT, FILE_TIMEOUT, file_refusal
 from .limits import (
@@ -512,7 +512,7 @@ class ReadTools:
         Raises:
             ToolError: the API refuses the call. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        return [node_row(n) for n in ask(self.api.k8s.list, "v1", "Node")]
+        return [node_row(n) for n in ask(self.api.k8s.nodes)]
 
     def k8s_pods(
         self, namespace: str | None = None, selector: str | None = None, node: str | None = None
@@ -608,8 +608,9 @@ def event_row(e: Event) -> dict[str, Any]:
     }
 
 
-def node_row(n: dict[str, Any]) -> dict[str, Any]:
-    """Get the fields of a Node object that tell its health.
+def node_row(n: K8sNode) -> dict[str, Any]:
+    """Get the fields of a Node object that tell its health. The typed fields come from K8sNode; the
+    reason and the time of each condition and the OS image come from .raw (K8sNode does not have them).
 
     Returns:
         The name, the conditions, unschedulable, the taints, allocatable and the versions. A missing
@@ -617,21 +618,26 @@ def node_row(n: dict[str, Any]) -> dict[str, Any]:
 
     Raises:
         Nothing."""
-    status, spec = n.get("status") or {}, n.get("spec") or {}
-    info = status.get("nodeInfo") or {}
+    status = n.raw.get("status") or {}
+    raw_conditions = {c.get("type"): c for c in status.get("conditions") or [] if isinstance(c, dict)}
     return {
-        "name": (n.get("metadata") or {}).get("name") or "",
+        "name": n.name,
         "conditions": [
-            {k: c.get(k) or "" for k in ("type", "status", "reason", "lastTransitionTime")}
-            for c in status.get("conditions") or []
+            {
+                "type": kind,
+                "status": state,
+                "reason": (raw_conditions.get(kind) or {}).get("reason") or "",
+                "lastTransitionTime": (raw_conditions.get(kind) or {}).get("lastTransitionTime") or "",
+            }
+            for kind, state in n.conditions.items()
         ],
-        "unschedulable": spec.get("unschedulable") is True,
-        "taints": [{k: t.get(k) or "" for k in ("key", "value", "effect")} for t in spec.get("taints") or []],
-        "allocatable": dict(status.get("allocatable") or {}),
-        "kubelet": info.get("kubeletVersion") or "",
-        "kernel": info.get("kernelVersion") or "",
-        "os": info.get("osImage") or "",
-        "runtime": info.get("containerRuntimeVersion") or "",
+        "unschedulable": n.unschedulable,
+        "taints": [dataclasses.asdict(t) for t in n.taints],
+        "allocatable": n.allocatable,
+        "kubelet": n.kubelet_version,
+        "kernel": n.kernel_version,
+        "os": (status.get("nodeInfo") or {}).get("osImage") or "",
+        "runtime": n.container_runtime,
     }
 
 
