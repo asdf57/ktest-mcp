@@ -20,6 +20,7 @@ from _fake import SiteTestCase
 from starlette.testclient import TestClient
 
 from ktest_mcp.http import http_address, http_app, loopback, read_token
+from ktest_mcp.profiles import PROFILES
 from ktest_mcp.server import build
 
 INITIALIZE = {
@@ -65,7 +66,7 @@ class AddressTest(unittest.TestCase):
 class HttpTest(unittest.TestCase):
     def app(self) -> Any:
         with self.assertLogs("ktest_mcp"):
-            server = build("read", no_nodes())
+            server = build("read", PROFILES["read"], no_nodes())
         return http_app(server, "127.0.0.1")
 
     def test_an_mcp_client_can_initialize(self) -> None:
@@ -74,7 +75,7 @@ class HttpTest(unittest.TestCase):
 
     def test_the_token(self) -> None:
         with self.assertLogs("ktest_mcp"):
-            app = http_app(build("read", no_nodes()), "127.0.0.1", "s3cret")
+            app = http_app(build("read", PROFILES["read"], no_nodes()), "127.0.0.1", "s3cret")
         with client_of(app) as client:
             self.assertEqual(post(client, {}), 401)
             self.assertEqual(post(client, {"Authorization": "Bearer wrong"}), 401)
@@ -83,7 +84,8 @@ class HttpTest(unittest.TestCase):
 
     def test_host_and_origin(self) -> None:
         with self.assertLogs("ktest_mcp"):
-            app = http_app(build("read", no_nodes()), "0.0.0.0", allowed_hosts=["mcp.example", "10.0.0.5"])
+            server = build("read", PROFILES["read"], no_nodes())
+            app = http_app(server, "0.0.0.0", allowed_hosts=["mcp.example", "10.0.0.5"])
         with client_of(app) as client:
             for headers, code in (
                 ({"Host": "127.0.0.1:8080"}, 200),

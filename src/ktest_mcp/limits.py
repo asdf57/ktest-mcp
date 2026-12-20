@@ -1,5 +1,5 @@
-"""The limits of the tools: the largest values that an agent can ask for, the rate limit of each tool, and
-the lock of each node."""
+"""The checks of the limits: a value of the agent against a limit of the profile, the rate limit of each
+tool, and the lock of each node."""
 
 import collections
 
@@ -7,14 +7,6 @@ import anyio
 from mcp.server.mcpserver.exceptions import ToolError
 
 TEXT_LIMIT = 200  # characters of a literal search text
-
-# The largest limits that an agent can ask for.
-MAX_ENTRIES = 1000
-MAX_LINES = 2000
-MAX_LOG_BYTES = 200_000_000  # ci_build_log stops reading a build log after this many bytes
-MAX_ITEMS = 500
-MAX_LOG_BYTES_POD = 1 << 20  # k8s_logs: the API sends at most this many bytes of a pod log
-MAX_REPLICAS = 10  # the most replicas that k8s_scale sets
 
 
 def at_most(limit: int, value: int, what: str) -> int:

@@ -1,6 +1,7 @@
 """The MCP server: its profiles and tools, the values that they refuse, and the commands that they send."""
 
 import asyncio
+import dataclasses
 import inspect
 import threading
 import time
@@ -16,14 +17,16 @@ from mcp.server.mcpserver.exceptions import ToolError
 from ktest_api import Error, Event, Journal, JSONError, K8sNode, ReadOnlyError
 from ktest_mcp.files import file_refusal
 from ktest_mcp.limits import RateLimit
-from ktest_mcp.profiles import PROFILES
-from ktest_mcp.redact import REMOVED, redact
+from ktest_mcp import profiles
+from ktest_mcp.profiles import PROFILES, Profile
+from ktest_mcp.redact import REMOVED, api_version, redact
 from ktest_mcp.server import build, open_platform
 from ktest_mcp.tools import CERTIFICATES, K8sWriteTools, ReadTools, ask, event_row, node_row, tool_names
 
 READ_NAMES = set(tool_names(ReadTools))
 WRITE_NAMES = set(tool_names(K8sWriteTools))
-EXCLUDE = PROFILES["read"].exclude_files
+READ = PROFILES["read"]
+WRITE = PROFILES["k8s-write"]
 
 # The arguments of each tool for the exact commands. HostileInputTest changes one argument at a time.
 BASE_ARGS: dict[str, dict[str, Any]] = {
@@ -190,14 +193,14 @@ class ProfileTest(unittest.TestCase):
 
     def test_the_profile_read_offers_only_the_read_tools(self) -> None:
         with self.assertLogs("ktest_mcp") as logs:
-            tools = listed(build("read", no_nodes(), ci=mock.Mock()))
+            tools = listed(build("read", PROFILES["read"], no_nodes(), ci=mock.Mock()))
         self.assertEqual(set(tools), READ_NAMES)
         self.assertTrue(all(t.annotations and t.annotations.read_only_hint is True for t in tools.values()))
         self.assertIn(f"profile read: {len(READ_NAMES)} tools ({len(READ_NAMES)} read)", logs.output[-1])
 
     def test_the_profile_k8s_write_offers_both(self) -> None:
         with self.assertLogs("ktest_mcp") as logs:
-            tools = listed(build("k8s-write", no_nodes(), ci=mock.Mock()))
+            tools = listed(build("k8s-write", PROFILES["k8s-write"], no_nodes(), ci=mock.Mock()))
         self.assertEqual(set(tools), READ_NAMES | WRITE_NAMES)
         for name in WRITE_NAMES:
             hint = tools[name].annotations
@@ -210,7 +213,7 @@ class ProfileTest(unittest.TestCase):
 
     def test_no_ci_tool_without_a_concourse(self) -> None:
         with self.assertLogs("ktest_mcp"):
-            tools = listed(build("read", no_nodes()))
+            tools = listed(build("read", PROFILES["read"], no_nodes()))
         self.assertEqual(set(tools), READ_NAMES - {"ci_build_log"})
 
     def test_the_exclude_files_of_each_profile(self) -> None:
@@ -230,9 +233,42 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(PROFILES["read"].tools, (ReadTools,))
         self.assertEqual(PROFILES["k8s-write"].tools, (ReadTools, K8sWriteTools))
 
+    def test_each_profile_gives_each_field(self) -> None:
+        fields = dataclasses.fields(Profile)
+        self.assertTrue(all(f.default is dataclasses.MISSING for f in fields))
+        source = inspect.getsource(profiles)
+        for name in PROFILES:
+            entry = source.split(f'"{name}": Profile(', 1)[1].split("\n    ),", 1)[0]
+            for f in fields:
+                self.assertIn(f"\n        {f.name}=", entry, (name, f.name))
+
+    def test_a_stricter_profile_changes_the_tools(self) -> None:
+        strict = dataclasses.replace(
+            WRITE,
+            read_kinds=("Pod",),
+            protected_namespaces=(*WRITE.protected_namespaces, "shop"),
+            max_items=5,
+            max_replicas=2,
+            file_dirs=("/etc/",),
+        )
+        api = no_nodes()
+        read, write = ReadTools(api, strict), K8sWriteTools(api, strict)
+        with self.assertRaisesRegex(ToolError, "the profile does not read the kind ConfigMap; the kinds: Pod"):
+            read.k8s_get("ConfigMap", "cm", "ns")
+        with self.assertRaisesRegex(ToolError, "max_items must be from 1 to 5"):
+            read.k8s_pods(max_items=6)
+        with self.assertRaisesRegex(ToolError, "node_file reads only under /etc/"):
+            read.node_file("w1", "/var/log/syslog")
+        with self.assertRaisesRegex(ToolError, "the write tools do not change objects in shop"):
+            write.k8s_rollout_restart("Deployment", "web", "shop")
+        with self.assertRaisesRegex(ToolError, "replicas must be from 0 to 2"):
+            write.k8s_scale("Deployment", "web", "other", 3)
+        self.assertEqual(api.k8s.mock_calls, [])
+        self.assertEqual(api.node.mock_calls, [])
+
     def test_node_file_reads_the_exclude_files_of_its_profile(self) -> None:
         api = mock.Mock()
-        tools = ReadTools(api, exclude_files=("/etc/app/*",))
+        tools = ReadTools(api, dataclasses.replace(READ, exclude_files=("/etc/app/*",)))
         with self.assertRaisesRegex(ToolError, "the profile of the server excludes the file"):
             tools.node_file("w1", "/etc/app/conf")
         api.node.assert_not_called()
@@ -258,7 +294,7 @@ class ReadOnlyWiredTest(SiteTestCase):
             ("/k/known_hosts", "StrictHostKeyChecking=yes"),
         ):
             with self.subTest(known_hosts=known_hosts), open_platform(self.options("read", known_hosts)) as api:
-                ReadTools(api).node_file("w1", "/etc/hostname")
+                ReadTools(api, READ).node_file("w1", "/etc/hostname")
                 argv = self.ssh_argv()[-1]
                 self.assertIn(expected, argv)
                 if known_hosts:
@@ -269,7 +305,7 @@ class ReadOnlyWiredTest(SiteTestCase):
         with open_platform(self.options("read")) as api:
             self.api.calls.clear()
             with self.assertRaises(ToolError) as caught:
-                K8sWriteTools(api).k8s_rollout_restart("Deployment", "web", "shop")
+                K8sWriteTools(api, WRITE).k8s_rollout_restart("Deployment", "web", "shop")
         self.assertIsInstance(caught.exception.__cause__, ReadOnlyError)
         self.assertEqual([m for m, _ in self.api_calls() if m != "GET"], [])
 
@@ -277,14 +313,14 @@ class ReadOnlyWiredTest(SiteTestCase):
         with open_platform(self.options("k8s-write")) as api:
             self.api.calls.clear()
             with self.assertRaisesRegex(ToolError, "the fake API only reads"):
-                K8sWriteTools(api).k8s_cordon("w1")
+                K8sWriteTools(api, WRITE).k8s_cordon("w1")
         self.assertIn("PATCH", [m for m, _ in self.api_calls()])
 
 
 class WriteToolTest(unittest.TestCase):
     def test_the_write_tools(self) -> None:
         api = mock.Mock()
-        tools = K8sWriteTools(api)
+        tools = K8sWriteTools(api, WRITE)
         self.assertEqual(tools.k8s_rollout_restart("Deployment", "web", "shop"), {"restarted": "Deployment/shop/web"})
         api.k8s.rollout_restart.assert_called_once_with("Deployment", "web", "shop")
         self.assertEqual(
@@ -298,7 +334,7 @@ class WriteToolTest(unittest.TestCase):
 
     def test_the_limits_of_the_write_tools(self) -> None:
         api = mock.Mock()
-        tools = K8sWriteTools(api)
+        tools = K8sWriteTools(api, WRITE)
         for namespace in ("kube-system", "kube-public", "kube-node-lease"):
             with self.assertRaisesRegex(ToolError, f"do not change objects in {namespace}"):
                 tools.k8s_rollout_restart("Deployment", "coredns", namespace)
@@ -317,26 +353,26 @@ class ServerTest(unittest.TestCase):
     def test_ci_log_without_color_codes_and_only_the_tail(self) -> None:
         ci = mock.Mock()
         ci.build_log_lines.return_value = iter_lines(["\x1b[32mfetching\x1b[0m\r", "one\r", "two\r"])
-        out = ReadTools(mock.Mock(), ci=ci).ci_build_log("deploy", "rollout", build_number=3, attempt=1, lines=2)
+        out = ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("deploy", "rollout", build_number=3, attempt=1, lines=2)
         self.assertEqual(out, {"found": True, "read": 3, "truncated": False, "log": "one\ntwo"})
         ci.build_log_lines.assert_called_once_with("deploy", "rollout", build=3, attempt=1)
         ci.build_log_lines.return_value = None
         self.assertEqual(
-            ReadTools(mock.Mock(), ci=ci).ci_build_log("deploy", "rollout", build_number=9), {"found": False}
+            ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("deploy", "rollout", build_number=9), {"found": False}
         )
 
     def test_ci_log_from_a_line_stops_reading(self) -> None:
         ci = mock.Mock()
         read: list[int] = []
         ci.build_log_lines.return_value = counted_lines(1000, read)
-        out = ReadTools(mock.Mock(), ci=ci).ci_build_log("p", "j", build_number=1, start=10, lines=3)
+        out = ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("p", "j", build_number=1, start=10, lines=3)
         self.assertEqual(out["log"], "line 10\nline 11\nline 12")
         self.assertEqual((out["read"], len(read)), (12, 12))  # the other lines are not read
 
     def test_ci_log_lines_that_match(self) -> None:
         ci = mock.Mock()
         ci.build_log_lines.return_value = iter_lines(["ok", "error: disk full", "ok", "error: timeout"])
-        out = ReadTools(mock.Mock(), ci=ci).ci_build_log("p", "j", build_number=1, match="error")
+        out = ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("p", "j", build_number=1, match="error")
         self.assertEqual(out["log"], "2: error: disk full\n4: error: timeout")
 
     def test_event_and_node_rows(self) -> None:
@@ -393,7 +429,7 @@ class ServerTest(unittest.TestCase):
             }.get(path)
             with self.subTest(meminfo=meminfo, loadavg=loadavg):
                 with self.assertRaisesRegex(ToolError, why) as caught:
-                    ReadTools(api).node_resources("w1")
+                    ReadTools(api, READ).node_resources("w1")
                 self.assertIsInstance(caught.exception.__cause__, JSONError)
 
     def test_a_wrong_node_name_goes_to_the_agent(self) -> None:
@@ -401,13 +437,13 @@ class ServerTest(unittest.TestCase):
         api.node.return_value = None
         api.nodes = []
         with self.assertRaisesRegex(ToolError, "no node 'x'"):
-            ReadTools(api).node_file("x", "/etc/hostname")
+            ReadTools(api, READ).node_file("x", "/etc/hostname")
 
 
 class RefusalTest(unittest.TestCase):
     def test_files_that_node_file_reads(self) -> None:
         for path in ("/etc/hostname", "/proc/sys/net/ipv4/ip_forward", "/sys/class/net/eth0/mtu", "/var/log/syslog"):
-            self.assertIsNone(file_refusal(path, EXCLUDE), path)
+            self.assertIsNone(file_refusal(path, READ.file_dirs, READ.exclude_files), path)
 
     def test_files_that_node_file_refuses(self) -> None:
         for path in (
@@ -432,31 +468,33 @@ class RefusalTest(unittest.TestCase):
             "/proc/self/root/root/.ssh/id_rsa",
             "/etc/app/DB_PASSWORD",
         ):
-            self.assertIsNotNone(file_refusal(path, EXCLUDE), path)
+            self.assertIsNotNone(file_refusal(path, READ.file_dirs, READ.exclude_files), path)
 
     def test_stream_files_are_refused_without_exclude_files(self) -> None:
         for path in ("/proc/kmsg", "/proc/1/environ", "/sys/kernel/tracing/trace_pipe"):
-            self.assertIsNotNone(file_refusal(path, ()), path)
-        self.assertIsNone(file_refusal("/etc/shadow", ()))  # only the profile excludes it
+            self.assertIsNotNone(file_refusal(path, READ.file_dirs, ()), path)
+        self.assertIsNone(file_refusal("/etc/shadow", READ.file_dirs, ()))  # only the profile excludes it
 
     def test_journal_text_is_literal(self) -> None:
         api = mock.Mock()
         api.node.return_value.journal.entries.return_value = Journal()
-        ReadTools(api).node_journal("n1", text="a.b (c)")
+        ReadTools(api, READ).node_journal("n1", text="a.b (c)")
         self.assertEqual(api.node.return_value.journal.entries.call_args.kwargs["grep"], r"a\.b\ \(c\)")
 
     def test_no_secrets_from_kubernetes(self) -> None:
         api = mock.Mock()
         for kind in ("Secret", "secret", "v1/Secret"):
-            with self.assertRaisesRegex(ToolError, "do not read the kind"):
-                ReadTools(api).k8s_get(kind, "x", "ns")  # ty: ignore[invalid-argument-type]
-            with self.assertRaisesRegex(ToolError, "do not read the kind"):
-                ReadTools(api).k8s_list(kind)  # ty: ignore[invalid-argument-type]
+            with self.assertRaisesRegex(ToolError, "the profile does not read the kind"):
+                ReadTools(api, READ).k8s_get(kind, "x", "ns")  # ty: ignore[invalid-argument-type]
+            with self.assertRaisesRegex(ToolError, "the profile does not read the kind"):
+                ReadTools(api, READ).k8s_list(kind)  # ty: ignore[invalid-argument-type]
+            with self.assertRaisesRegex(ToolError, "the tools do not read the kind"):
+                api_version(kind)
         api.k8s.get.assert_not_called()
         api.k8s.list.assert_not_called()
 
     def test_limits_of_the_tools(self) -> None:
-        tools = ReadTools(mock.Mock())
+        tools = ReadTools(mock.Mock(), READ)
         wrong: list[tuple[str, dict[str, Any]]] = [
             ("node_journal", {"node": "n1", "text": "x" * 201}),
             ("node_journal", {"node": "n1", "max_entries": 100000}),
@@ -482,7 +520,7 @@ class RateLimitTest(unittest.TestCase):
 
     def test_the_server_refuses_a_call_over_the_limit(self) -> None:
         with self.assertLogs("ktest_mcp"):
-            server = build("read", no_nodes(), rate_limit=1)
+            server = build("read", dataclasses.replace(READ, rate_limit=1), no_nodes())
         with self.assertLogs("ktest_mcp"):
             call(server, "nodes", {})
         with self.assertLogs("ktest_mcp") as logs, self.assertRaisesRegex(ToolError, "rate limit: 1 calls per minute"):
@@ -525,7 +563,7 @@ class NodeLockTest(unittest.TestCase):
             w1.journal.boots.side_effect = w2.journal.boots.side_effect = overlap
             api.node.side_effect = {"w1": w1, "10.0.0.1": w1, "w2": w2}.get
             with self.assertLogs("ktest_mcp"):
-                server = build("read", api)
+                server = build("read", PROFILES["read"], api)
                 asyncio.run(two_calls(server, first, second))
             self.assertEqual(overlap.most, most, (first, second))
 
@@ -535,7 +573,7 @@ class MaxItemsTest(unittest.TestCase):
         api = no_nodes()
         api.k8s.nodes.return_value = [K8sNode.from_raw({"metadata": {"name": n}}) for n in ("a", "b")]
         api.k8s.pods.return_value = api.k8s.events.return_value = []
-        read = ReadTools(api)
+        read = ReadTools(api, READ)
         found = read.k8s_nodes(max_items=1)
         self.assertEqual((found["more"], [n["name"] for n in found["items"]]), (True, ["a"]))
         self.assertEqual(read.k8s_pods(max_items=5), {"more": False, "items": []})
@@ -546,7 +584,7 @@ class MaxItemsTest(unittest.TestCase):
 
     def test_max_items_out_of_range_is_refused(self) -> None:
         api = no_nodes()
-        for tool in (ReadTools(api).k8s_nodes, ReadTools(api).k8s_pods, ReadTools(api).k8s_events):
+        for tool in (ReadTools(api, READ).k8s_nodes, ReadTools(api, READ).k8s_pods, ReadTools(api, READ).k8s_events):
             with self.assertRaisesRegex(ToolError, "max_items must be from 1 to 500"):
                 tool(max_items=501)
         self.assertEqual(api.k8s.mock_calls, [])
@@ -592,7 +630,7 @@ class SiteToolTest(SiteTestCase):
     def tools(self) -> tuple[ReadTools, K8sWriteTools]:
         ci = mock.Mock()
         ci.build_log_lines.side_effect = no_lines
-        return ReadTools(self.t, ci=ci, exclude_files=EXCLUDE), K8sWriteTools(self.t)
+        return ReadTools(self.t, READ, ci=ci), K8sWriteTools(self.t, WRITE)
 
     def test_each_read_tool_sends_exact_commands(self) -> None:
         read, _ = self.tools()
@@ -627,7 +665,7 @@ class SiteToolTest(SiteTestCase):
 
     def test_each_call_writes_an_audit_line(self) -> None:
         with self.assertLogs("ktest_mcp"):
-            server = build("read", self.t)
+            server = build("read", PROFILES["read"], self.t)
         with self.assertLogs("ktest_mcp") as logs:
             call(server, "node_file", {"node": "w1", "path": "/etc/hostname"})
         self.assertRegex(
@@ -649,7 +687,7 @@ class HostileInputTest(SiteTestCase):
         ci = mock.Mock()
         ci.build_log_lines.side_effect = no_lines
         with self.assertLogs("ktest_mcp"):
-            server = build("k8s-write", self.t, ci)
+            server = build("k8s-write", PROFILES["k8s-write"], self.t, ci)
         tools = listed(server)
         reached = 0
         for name, tool in sorted(tools.items()):
@@ -682,7 +720,7 @@ class HostileInputTest(SiteTestCase):
 
     def test_a_value_of_a_wrong_form_goes_to_the_agent(self) -> None:
         with self.assertRaisesRegex(ToolError, "not a systemd unit name"):
-            ReadTools(self.t).node_journal("w1", units=["kubelet; id"])
+            ReadTools(self.t, READ).node_journal("w1", units=["kubelet; id"])
         self.assertEqual(self.commands(), [])
 
 

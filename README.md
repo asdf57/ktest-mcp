@@ -22,28 +22,60 @@ ktest-mcp --inventory hosts.yaml --kubeconfig kubeconfig                        
 ktest-mcp --inventory hosts.yaml --kubeconfig kubeconfig --profile k8s-write      # also the write tools
 ```
 
-A profile is a fixed set of tools and a list of files that `node_file` refuses. The profile stays
-the same while the server runs. The server writes the profile and the count of its tools to stderr
-at start, for example `profile read: 20 tools (20 read)` (without a Concourse).
+### Profiles
 
-| Profile          | Tools                              | Kubernetes client                         |
-|------------------|------------------------------------|-------------------------------------------|
-| `read` (default) | the read tools                     | read-only: it refuses each change         |
-| `k8s-write`      | the read tools and the write tools | it sends the changes of the write tools   |
+A profile holds each setting that decides what an agent may touch, and how much.
 
-Each profile has `exclude_files`: the globs of the files that `node_file` refuses. Today both
-profiles exclude the same files: keys, kubeconfigs, `/etc/shadow`, `/etc/sudoers*`,
-`/proc/<pid>/environ`, and other files that can hold a secret. To add or change a profile, edit
-`src/ktest_mcp/profiles.py`.
+The server selects one profile at start (`--profile`).
 
-The options:
+The profile stays the same while the server runs.
+
+The server writes the profile and the count of its tools to stderr at start.
+For example: `profile read: 20 tools (20 read)` (without a Concourse).
+
+| Setting                | `read` (default)                          | `k8s-write`                              |
+|------------------------|-------------------------------------------|------------------------------------------|
+| `tools`                | the read tools                            | the read tools and the write tools       |
+| Kubernetes client      | read-only: it refuses each change         | it sends the changes of the write tools  |
+| `file_dirs`            | `/etc/`, `/proc/`, `/sys/`, `/var/log/`   | the same                                 |
+| `exclude_files`        | 20 globs: keys, kubeconfigs, `/etc/shadow*`, `/etc/sudoers*`, `/proc/*/environ`, `*secret*`, `*token*`, ... | the same |
+| `read_kinds`           | each kind of `k8s_get` and `k8s_list` (no Secret) | the same                         |
+| `protected_namespaces` | `kube-system`, `kube-public`, `kube-node-lease` | the same                           |
+| `max_replicas`         | 10                                        | 10                                       |
+| `max_entries`          | 1000                                      | 1000                                     |
+| `max_lines`            | 2000                                      | 2000                                     |
+| `max_items`            | 500                                       | 500                                      |
+| `max_pod_log_bytes`    | 1 MiB                                     | 1 MiB                                    |
+| `max_ci_log_bytes`     | 200 MB                                    | 200 MB                                   |
+| `max_file_bytes`       | 65536                                     | 65536                                    |
+| `rate_limit`           | none                                      | none                                     |
+
+The meaning of each setting:
+
+- `file_dirs`: `node_file` reads only under these directories.
+- `exclude_files`: the globs of the files that `node_file` refuses.
+- `read_kinds`: the kinds that `k8s_get` and `k8s_list` read.
+- `protected_namespaces`: the write tools change no object in these namespaces.
+- `max_replicas`: the most replicas that `k8s_scale` sets.
+- `max_entries`, `max_lines`, `max_items`: the largest values that an agent can ask for.
+- `max_pod_log_bytes`: the API sends at most this many bytes of a pod log.
+- `max_ci_log_bytes`: `ci_build_log` stops reading a build log after this many bytes.
+- `max_file_bytes`: the most bytes of a file in one answer of `node_file`.
+- `rate_limit`: the most calls of each tool in each minute (a sliding window of 60 seconds).
+  A call over the limit gets the error "rate limit: N calls per minute".
+
+The tools have default arguments: 100 items, 200 entries, 200 lines.
+Give each `max_` setting at least that default. Else a call without that argument fails.
+
+Each entry of `PROFILES` gives each setting. The class `Profile` has no defaults.
+
+To add or change a profile, edit `src/ktest_mcp/profiles.py`.
+
+### Options
 
 - `--inventory`: the Ansible inventory of the nodes. This option is necessary.
 - `--user`, `--ssh-key`: the SSH user and its private key. The default user comes from the
   inventory. The default key is `$KTEST_SSH_KEY`; without it, SSH uses the agent.
-- `--rate-limit N`: each tool takes at most N calls in each minute (a sliding window of 60
-  seconds). A call over the limit gets the error "rate limit: N calls per minute". The default is no
-  limit.
 - `--known-hosts FILE`: SSH checks the host key of each node against this known_hosts file. It
   refuses a node that is not in the file, or that has a different key. Without this option, SSH does
   not check the host keys.
@@ -229,7 +261,7 @@ The profile `read` has the read tools. They read data and change nothing:
   list.
 - In CI: the log of a Concourse build or of a rerun (`ci_build_log`). The tool gives the last
   `lines` lines, or `lines` lines from the line `start`. With `match`, it gives only the lines that
-  contain that text. It reads 200 MB of a log at most. The tool is available only if the server
+  contain that text. It reads at most the `max_ci_log_bytes` of the profile. The tool is available only if the server
   starts with `--concourse-url` and `--concourse-user`. The server reads the password from
   `$CONCOURSE_PASSWORD`, so the agent and the process list do not see it.
 
@@ -237,12 +269,12 @@ The profile `k8s-write` also has the write tools. Each write tool makes one narr
 
 - `k8s_rollout_restart`: restart the pods of a Deployment, a StatefulSet or a DaemonSet, as
   `kubectl rollout restart` does.
-- `k8s_scale`: set the replicas of a Deployment or a StatefulSet. The count must be from 0 to 10.
+- `k8s_scale`: set the replicas of a Deployment or a StatefulSet. The count must be from 0 to the `max_replicas` of the profile.
 - `k8s_cordon`, `k8s_uncordon`: stop or let new pods on a node, as `kubectl cordon` and
   `kubectl uncordon` do.
 
-`k8s_rollout_restart` and `k8s_scale` do not change objects in `kube-system`, `kube-public` and
-`kube-node-lease`. Each write tool has `read_only_hint=false` and `destructive_hint=true`. The client
+`k8s_rollout_restart` and `k8s_scale` do not change objects in the `protected_namespaces` of the
+profile. Each write tool has `read_only_hint=false` and `destructive_hint=true`. The client
 then asks you before each call, unless you allow the tool.
 
 ## How the tools are hardened
@@ -265,16 +297,16 @@ inside the tools:
   checks the form of each value before it sends the value. See
   [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.md) in the
   documentation of ktest-api.
-- **node_file without sudo.** `node_file` reads with one command, `head -c 65537 -- <path>`, as
+- **node_file without sudo.** `node_file` reads with one command, `head -c <max_file_bytes + 1> -- <path>`, as
   the SSH user, without sudo. Before the read, it checks the path that the agent gives. The path must
-  be absolute and normalized (no `.`, `..` or `//`), and under `/etc`, `/proc`, `/sys` or
-  `/var/log`. The tool refuses the `exclude_files` of the profile. It also refuses files that do not
+  be absolute and normalized (no `.`, `..` or `//`), and under the `file_dirs` of the profile. The tool refuses the `exclude_files` of the profile. It also refuses files that do not
   end or that hold kernel data: `/proc/kmsg`, `/proc/<pid>/environ`, `/proc/<pid>/mem`,
   `/sys/kernel/tracing` and `/sys/kernel/debug`. A read stops after 10 seconds. If the node refuses
   the read, the agent gets "the node refuses: permission denied". The check does not follow
   symlinks. The permissions of the SSH user are the other limit. A root SSH user can read each file
   that `exclude_files` does not name, also through a symlink.
-- **Closed kinds and removed values.** `k8s_get` and `k8s_list` read only the kinds of the list.
+- **Closed kinds and removed values.** `k8s_get` and `k8s_list` read only the `read_kinds` of the
+  profile. Secret is never a kind of the list.
   They remove the value of each env variable in a pod and in a pod template (the name and
   `valueFrom` stay). They give only the keys of the `data` and `binaryData` of a ConfigMap. They
   remove the annotation `kubectl.kubernetes.io/last-applied-configuration`.
@@ -285,8 +317,8 @@ inside the tools:
   and the file size. Some limits apply where the data is, so less data comes to the server:
   `node_journal` reads only the newest `max_entries` entries (`journalctl -n`), `k8s_list`,
   `k8s_events`, `k8s_nodes` and `k8s_pods` ask the API for `max_items + 1` objects (`limit`), and
-  the API sends at most 1 MiB of a pod log (`limitBytes`). `node_file` reads at most 65537 bytes
-  (`head -c`).
+  the API sends at most `max_pod_log_bytes` of a pod log (`limitBytes`). `node_file` reads at most
+  `max_file_bytes + 1` bytes (`head -c`).
 - **Only the public API.** ktest-mcp uses only the public API of ktest-api. A test fails if the
   code imports a private part.
 
@@ -306,11 +338,11 @@ Your part:
 Layout of `src/ktest_mcp/`:
 
 - `server.py`: the command line, the server with its audit line, and `main`.
-- `profiles.py`: the profiles (`Profile`, `PROFILES`): the tool classes and `exclude_files`.
+- `profiles.py`: the profiles (`Profile`, `PROFILES`): each setting that decides what an agent may touch.
 - `tools.py`: the tools (`ReadTools`, `K8sWriteTools`).
-- `files.py`: the path rules of `node_file`.
+- `files.py`: the fixed path rules of `node_file`: the files that do not end.
 - `redact.py`: the kinds of `k8s_get` and `k8s_list`, and the removal of secret values.
-- `limits.py`: the largest values of the tools, the rate limit, and the lock of each node.
+- `limits.py`: the check of a limit, the rate limit, and the lock of each node.
 - `http.py`: the HTTP mode: the address, the token, and the Host and Origin checks.
 
 ```sh

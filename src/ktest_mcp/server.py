@@ -28,7 +28,7 @@ from ktest_api import Platform, concourse
 
 from .http import http_address, http_app, loopback, read_token
 from .limits import NodeLocks, RateLimit
-from .profiles import PROFILES
+from .profiles import PROFILES, Profile
 from .tools import INSTRUCTIONS, K8sWriteTools, ReadTools, tool_names
 
 log = logging.getLogger("ktest_mcp")
@@ -113,46 +113,31 @@ def answer_size(result: Any) -> int:
     return sum(len(getattr(c, "text", "") or "") for c in content)
 
 
-def build(
-    profile: str, api: Platform, ci: concourse.Concourse | None = None, rate_limit: int | None = None
-) -> MCPServer:
-    """Make the server with the tools of the profile. Without a Concourse: no ci_build_log. With
-    rate_limit, each tool takes at most that many calls per minute. It logs the count of the tools.
+def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | None = None) -> MCPServer:
+    """Make the server with the tools and the settings of the profile. name is the name of the profile
+    for the log. Without a Concourse: no ci_build_log. With the rate_limit of the profile, each tool takes
+    at most that many calls per minute. It logs the count of the tools.
 
     Returns:
         The MCPServer. It does not run yet.
 
     Raises:
-        KeyError: the profile is not in PROFILES."""
-    chosen = PROFILES[profile]
+        Nothing."""
     objects: dict[type, object] = {
-        ReadTools: ReadTools(api, ci, chosen.exclude_files),
-        K8sWriteTools: K8sWriteTools(api),
+        ReadTools: ReadTools(api, profile, ci),
+        K8sWriteTools: K8sWriteTools(api, profile),
     }
     skip = set() if ci is not None else {"ci_build_log"}
-    server = AuditedServer(profile, api, RateLimit(rate_limit) if rate_limit else None)
+    server = AuditedServer(name, api, RateLimit(profile.rate_limit) if profile.rate_limit else None)
     counts = []
-    for cls in chosen.tools:
+    for cls in profile.tools:
         names = [n for n in tool_names(cls) if n not in skip]
-        for name in names:
-            server.add_tool(getattr(objects[cls], name), annotations=HINTS[cls])
+        for tool in names:
+            server.add_tool(getattr(objects[cls], tool), annotations=HINTS[cls])
         counts.append(f"{len(names)} {CATEGORIES[cls]}")
     total = sum(int(c.split()[0]) for c in counts)
-    log.info("profile %s: %d tools (%s)", profile, total, ", ".join(counts))
+    log.info("profile %s: %d tools (%s)", name, total, ", ".join(counts))
     return server
-
-
-def positive(value: str) -> int:
-    """Read a number of 1 or more for an option.
-
-    Returns:
-        The number.
-
-    Raises:
-        argparse.ArgumentTypeError: the value is not a number of 1 or more."""
-    if not value.isdigit() or int(value) < 1:
-        raise argparse.ArgumentTypeError(f"{value!r}: give a number of 1 or more")
-    return int(value)
 
 
 def ssh_options(known_hosts: str | None) -> list[str]:
@@ -246,12 +231,6 @@ def main() -> None:
         help="with --http: a host name or address (no port) that clients use for the server. "
         "The bind host and localhost are always allowed. Give the option once for each name",
     )
-    parser.add_argument(
-        "--rate-limit",
-        type=positive,
-        metavar="N",
-        help="at most N calls of each tool in each minute (default: no limit)",
-    )
     a = parser.parse_args()
     token = None
     if a.token_file:
@@ -272,7 +251,7 @@ def main() -> None:
     # stdout carries the MCP messages, so the log goes to stderr.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     with open_platform(a) as api:
-        server = build(a.profile, api, ci, a.rate_limit)
+        server = build(a.profile, PROFILES[a.profile], api, ci)
         if a.http is None:
             server.run("stdio")
             return
