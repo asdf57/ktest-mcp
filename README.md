@@ -52,6 +52,11 @@ The options:
   `Authorization: Bearer <token>`. Else the server answers 401 and runs no tool. Only the owner of
   the file may have access to it (for example mode 600). Else the server does not start. A host that
   is not loopback (for example `0.0.0.0`) needs a token file.
+- `--allowed-host NAME`: with `--http`, a host name or address (without a port) that the clients
+  use for the server. The server refuses a request with a `Host` header for another host (421), and
+  a request with an `Origin` header for another host (403). Thus a web page in a browser cannot
+  call the server (DNS rebinding). The bind host and the localhost forms are always allowed. Give
+  the option one time for each name.
 
 `python -m ktest_mcp` is the same as `ktest-mcp`. The server writes a log line for each call of a
 tool to stderr: the tool, the arguments (at most 200 characters), the profile, `ok` or `error`, and

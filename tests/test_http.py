@@ -80,6 +80,24 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(post(client, {"Authorization": "s3cret"}), 401)
             self.assertEqual(post(client, {"Authorization": "Bearer s3cret"}), 200)
 
+    def test_host_and_origin(self) -> None:
+        with self.assertLogs("ktest_mcp"):
+            app = http_app(build("read", no_nodes()), "0.0.0.0", allowed_hosts=["mcp.example", "10.0.0.5"])
+        with client_of(app) as client:
+            for headers, code in (
+                ({"Host": "127.0.0.1:8080"}, 200),
+                ({"Host": "localhost:8080", "Origin": "http://localhost:3000"}, 200),
+                ({"Host": "[::1]:8080"}, 200),
+                ({"Host": "mcp.example:8080", "Origin": "https://mcp.example"}, 200),
+                ({"Host": "10.0.0.5:8080"}, 200),
+                ({"Host": "0.0.0.0:8080"}, 200),
+                ({"Host": "evil.example:8080"}, 421),
+                ({"Host": "127.0.0.1:8080", "Origin": "http://evil.example"}, 403),
+                ({"Host": "127.0.0.1:8080", "Origin": "null"}, 403),
+            ):
+                with self.subTest(headers=headers):
+                    self.assertEqual(post(client, headers), code)
+
 
 class TokenFileTest(unittest.TestCase):
     def test_read_token(self) -> None:

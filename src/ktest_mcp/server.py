@@ -4,7 +4,8 @@
 
 The server talks MCP over stdio, or with --http over the streamable HTTP transport (path /mcp). Over
 HTTP, --token-file gives a bearer token that each request must send. A host that is not loopback needs
-the token.
+the token. The server refuses a request whose Host or Origin header names a host that is not the bind
+host, a localhost form, or an --allowed-host: a web page in a browser cannot call it (DNS rebinding).
 
 A profile is a fixed set of tool classes (PROFILES). The profile "read" (the default) offers the tools
 of ReadTools, and its Kubernetes client is read-only (read_only=True). The profile "k8s-write" also
@@ -40,6 +41,7 @@ from typing import Any, Literal, ParamSpec, TypeVar, override
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ToolAnnotations
 import uvicorn
 from starlette.applications import Starlette
@@ -1096,16 +1098,38 @@ class BearerToken:
         await self.app(scope, receive, send)
 
 
-def http_app(server: MCPServer, host: str, token: str | None = None) -> Starlette:
-    """Make the ASGI app of the streamable HTTP transport, at the path /mcp. With a token, each request
-    must send it as a bearer token.
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def transport_security(host: str, allowed_hosts: list[str]) -> TransportSecuritySettings:
+    """Make the Host and Origin checks of the MCP SDK for the bind host, the localhost forms and
+    allowed_hosts (names or addresses, without a port). Each port is allowed.
+
+    Returns:
+        The settings: a request with another Host gets 421, a request with another Origin gets 403.
+        A request without Origin passes.
+
+    Raises:
+        Nothing."""
+    names = [f"[{h}]" if ":" in h else h for h in dict.fromkeys([host, *LOCAL_HOSTS, *allowed_hosts])]
+    hosts = [form for n in names for form in (n, f"{n}:*")]
+    origins = [f"{scheme}://{form}" for scheme in ("http", "https") for form in hosts]
+    return TransportSecuritySettings(allowed_hosts=hosts, allowed_origins=origins)
+
+
+def http_app(
+    server: MCPServer, host: str, token: str | None = None, allowed_hosts: list[str] | None = None
+) -> Starlette:
+    """Make the ASGI app of the streamable HTTP transport, at the path /mcp. It checks the Host and the
+    Origin header (transport_security). With a token, each request must send it as a bearer token.
 
     Returns:
         The Starlette app. It does not run yet.
 
     Raises:
         Nothing."""
-    app = server.streamable_http_app(host=host)
+    security = transport_security(host, allowed_hosts or [])
+    app = server.streamable_http_app(host=host, transport_security=security)
     if token is not None:
         app.add_middleware(BearerToken, token=token)
     return app
@@ -1172,6 +1196,14 @@ def main() -> None:
         help="with --http: a file with the bearer token that each request must send (mode 600). "
         "It is necessary if the host is not loopback",
     )
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="with --http: a host name or address (no port) that clients use for the server. "
+        "The bind host and localhost are always allowed. Give the option once for each name",
+    )
     a = parser.parse_args()
     token = None
     if a.token_file:
@@ -1198,4 +1230,4 @@ def main() -> None:
             return
         host, port = a.http
         log.info("serve MCP at http://%s:%d/mcp", host, port)
-        uvicorn.run(http_app(server, host, token), host=host, port=port, log_config=None)
+        uvicorn.run(http_app(server, host, token, a.allowed_host), host=host, port=port, log_config=None)
