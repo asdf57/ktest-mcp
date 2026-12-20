@@ -7,6 +7,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
     "ktest-api @ git+ssh://git@github.com/asdf57/ktest-api.git@main",
+    "anyio>=4.0",
     "mcp>=2.3.0",
     "starlette>=1.0",
     "uvicorn>=0.30",

@@ -978,6 +978,7 @@ name = "ktest-mcp"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "ktest-api" },
     { name = "mcp" },
     { name = "starlette" },
@@ -996,6 +997,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4.0" },
     { name = "ktest-api", git = "ssh://git@github.com/asdf57/ktest-api.git?rev=main" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "starlette", specifier = ">=1.0" },

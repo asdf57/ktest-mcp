@@ -43,6 +43,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ToolAnnotations
+import anyio
 import uvicorn
 from starlette.applications import Starlette
 from starlette.datastructures import Headers
@@ -985,13 +986,15 @@ class RateLimit:
 class AuditedServer(MCPServer):
     """An MCPServer that writes one log line for each call of a tool: the tool, the arguments (at most
     200 characters, as JSON), the profile, the outcome and the characters of the answer. With a
-    RateLimit, it refuses a call over the limit."""
+    RateLimit, it refuses a call over the limit. A node tool (node_*) runs alone on its node: the calls
+    for one node wait for each other, so heavy reads do not pile up."""
 
     def __init__(self, profile: str, rate_limit: RateLimit | None = None) -> None:
         """Make the server for the profile. It has no tools yet. Raises nothing."""
         super().__init__("ktest-mcp", instructions=INSTRUCTIONS)
         self.profile = profile
         self.rate_limit = rate_limit
+        self.node_locks: dict[str, anyio.Lock] = {}
 
     @override
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None) -> Any:
@@ -1007,7 +1010,12 @@ class AuditedServer(MCPServer):
         try:
             if self.rate_limit is not None:
                 self.rate_limit.count(name, time.monotonic())
-            result = await super().call_tool(name, arguments, context)
+            node = arguments.get("node")
+            if name.startswith("node_") and isinstance(node, str):
+                async with self.node_locks.setdefault(node, anyio.Lock()):
+                    result = await super().call_tool(name, arguments, context)
+            else:
+                result = await super().call_tool(name, arguments, context)
             outcome, size = "ok", answer_size(result)
             return result
         finally:

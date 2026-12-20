@@ -273,6 +273,9 @@ inside the tools:
   They remove the value of each env variable in a pod and in a pod template (the name and
   `valueFrom` stay). They give only the keys of the `data` and `binaryData` of a ConfigMap. They
   remove the annotation `kubectl.kubernetes.io/last-applied-configuration`.
+- **One call at a time on a node.** A node tool (`node_*`) runs alone on its node. A second call for
+  the same node waits until the first call ends. Thus heavy reads do not pile up on a node. Calls
+  for different nodes run at the same time.
 - **Limited answers.** Each tool limits its answer: the entries, the lines, the rules, the items,
   and the file size.
 - **Only the public API.** ktest-mcp uses only the public API of ktest-api. A test fails if the

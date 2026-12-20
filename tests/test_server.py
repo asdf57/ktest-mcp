@@ -2,6 +2,8 @@
 
 import asyncio
 import inspect
+import threading
+import time
 import unittest
 from collections.abc import Generator
 from typing import Any
@@ -480,6 +482,43 @@ class RateLimitTest(unittest.TestCase):
         with self.assertLogs("ktest_mcp") as logs, self.assertRaisesRegex(ToolError, "rate limit: 1 calls per minute"):
             call(server, "nodes", {})
         self.assertIn("call nodes {} profile=read error size=0", logs.output[-1])
+
+
+class Overlap:
+    """A fake read that takes 0.2 s. It records the most reads that ran at the same time."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.running = 0
+        self.most = 0
+
+    def __call__(self) -> list[Any]:
+        with self.lock:
+            self.running += 1
+            self.most = max(self.most, self.running)
+        time.sleep(0.2)
+        with self.lock:
+            self.running -= 1
+        return []
+
+
+async def two_calls(server: MCPServer, first: str, second: str) -> None:
+    await asyncio.gather(
+        server.call_tool("node_journal_boots", {"node": first}),
+        server.call_tool("node_journal_boots", {"node": second}),
+    )
+
+
+class NodeLockTest(unittest.TestCase):
+    def test_one_call_at_a_time_for_each_node(self) -> None:
+        for first, second, most in (("w1", "w1", 1), ("w1", "w2", 2)):
+            api = no_nodes()
+            overlap = Overlap()
+            api.node.return_value.journal.boots.side_effect = overlap
+            with self.assertLogs("ktest_mcp"):
+                server = build("read", api)
+                asyncio.run(two_calls(server, first, second))
+            self.assertEqual(overlap.most, most, (first, second))
 
 
 class RedactTest(unittest.TestCase):
