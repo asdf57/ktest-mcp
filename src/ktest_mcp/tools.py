@@ -153,13 +153,14 @@ class ReadTools:
         until: str | None = None,
         priority: str | None = None,
         kernel: bool = False,
-        max_entries: int = 200,
+        max_entries: int | None = None,
     ) -> dict[str, Any]:
         """The journal entries of a node. boot: 0 is the current boot, -1 the previous, null all boots.
         since/until: a journalctl time ("-10m", "2026-12-15 10:00:00"). text: only the entries whose
         message contains this text (literal, case-sensitive, at most 200 characters). priority: for
         example "err" or "0..3". kernel=true gives the kernel messages (as dmesg). t is the seconds
-        since the boot. The node sends only the newest max_entries entries that match.
+        since the boot. The node sends only the newest max_entries entries that match. max_entries: default
+        the limit of the profile.
 
         Returns:
             matched (the count of entries that the node sent) and the entries, oldest first. The entries
@@ -246,11 +247,11 @@ class ReadTools:
                 a command, the API, the time) also gives a ToolError with its message."""
         return as_dicts(ask(self._node(node).dpkg.packages, pattern))
 
-    def node_kernel_problems(self, node: str, boot: int | None = 0, max_entries: int = 200) -> dict[str, Any]:
+    def node_kernel_problems(self, node: str, boot: int | None = 0, max_entries: int | None = None) -> dict[str, Any]:
         """A short form for common kernel problems: hung tasks, OOM kills, Oops and BUG, lockups,
         segfaults, disk I/O errors, a full conntrack table. boot: 0 is the current boot, -1 the previous,
         null all boots. For other messages, or the messages around one, use node_journal with kernel=true
-        and since/until.
+        and since/until. max_entries: default the limit of the profile.
 
         Returns:
             matched (the count of entries that match) and the entries. The entries are empty if there
@@ -339,10 +340,11 @@ class ReadTools:
         return found
 
     def node_iptables(
-        self, node: str, table: Table = "filter", chain: str | None = None, max_rules: int = 200
+        self, node: str, table: Table = "filter", chain: str | None = None, max_rules: int | None = None
     ) -> dict[str, Any]:
         """The IPv4 iptables rules of a node. table: filter, nat, mangle, raw or security. Without chain: each chain
-        and its number of rules. With chain: the first max_rules rules of that chain.
+        and its number of rules. With chain: the first max_rules rules of that chain. max_rules: default the
+        limit of the profile.
 
         Returns:
             Without chain: the count of rules and the count for each chain. With chain: rules_total
@@ -352,7 +354,7 @@ class ReadTools:
             ToolError: the node is not in the site; max_rules is not from 1 to the limit of the profile; the table has
                 no such chain. A failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with
                 its message."""
-        at_most(self.profile.max_items, max_rules, "max_rules")
+        limit = at_most(self.profile.max_items, max_rules, "max_rules")
         chains = ask(self._node(node).netns.iptables, table)
         if chain is None:
             return {
@@ -363,7 +365,7 @@ class ReadTools:
         if chain not in chains:
             raise ToolError(f"{node}: table {table} has no chain {chain}")
         rules = chains[chain]
-        return {"table": table, "chain": chain, "rules_total": len(rules), "rules": rules[:max_rules]}
+        return {"table": table, "chain": chain, "rules_total": len(rules), "rules": rules[:limit]}
 
     def node_containers(self, node: str, state: str | None = None) -> list[dict[str, Any]]:
         """The containers of the container runtime on a node, also the exited ones, oldest first.
@@ -421,11 +423,11 @@ class ReadTools:
         all_namespaces: bool = False,
         label_selector: str | None = None,
         field_selector: str | None = None,
-        max_items: int = 100,
+        max_items: int | None = None,
     ) -> dict[str, Any]:
         """The Kubernetes objects of a kind in the list (no Secrets), in one namespace or in all namespaces:
         the first max_items (the API sends only these), and if there are more. The values are removed as
-        in k8s_get.
+        in k8s_get. max_items: default the limit of the profile.
 
         Returns:
             more (true if the API has more objects) and the first max_items items. The items are empty if
@@ -449,11 +451,11 @@ class ReadTools:
         return {"more": len(found) > limit, "items": [redact(i) for i in found[:limit]]}
 
     def k8s_logs(
-        self, namespace: str, pod: str, container: str | None = None, tail: int = 200, previous: bool = False
+        self, namespace: str, pod: str, container: str | None = None, tail: int | None = None, previous: bool = False
     ) -> str | None:
         """The log of a container of a pod: the last `tail` lines, at most the max_pod_log_bytes of the
         profile (the API cuts the rest). previous=true gives the log of the container before its last
-        restart.
+        restart. tail: default the limit of the profile.
 
         Returns:
             The log, or null if the pod or the container does not exist, or (previous=true) if the
@@ -479,11 +481,12 @@ class ReadTools:
         namespace: str | None = None,
         object_name: str | None = None,
         warnings_only: bool = False,
-        max_items: int = 100,
+        max_items: int | None = None,
     ) -> dict[str, Any]:
         """The Kubernetes events: the reason why a pod does not start, is killed or restarts. namespace:
         null for all namespaces. object_name: only the events of that object. The API sends only the
         first max_items events, in its own order, not the oldest. The tool sorts them, oldest first.
+        max_items: default the limit of the profile.
 
         Returns:
             more (true if the API has more events) and the first max_items items. The items are empty if
@@ -503,10 +506,10 @@ class ReadTools:
         )
         return {"more": len(events) > limit, "items": [event_row(e) for e in events[:limit]]}
 
-    def k8s_nodes(self, max_items: int = 100) -> dict[str, Any]:
+    def k8s_nodes(self, max_items: int | None = None) -> dict[str, Any]:
         """The nodes as the API sees them: the conditions (Ready, MemoryPressure, DiskPressure, ...),
         the taints, if they are cordoned, the allocatable resources and the versions. The API sends only
-        the first max_items nodes.
+        the first max_items nodes. max_items: default the limit of the profile.
 
         Returns:
             more (true if the API has more nodes) and one item for each of the first max_items nodes.
@@ -519,10 +522,14 @@ class ReadTools:
         return {"more": len(nodes) > limit, "items": [node_row(n) for n in nodes[:limit]]}
 
     def k8s_pods(
-        self, namespace: str | None = None, selector: str | None = None, node: str | None = None, max_items: int = 100
+        self,
+        namespace: str | None = None,
+        selector: str | None = None,
+        node: str | None = None,
+        max_items: int | None = None,
     ) -> dict[str, Any]:
         """The pods, with the state as the STATUS column of kubectl, ready, restarts and the node. The API
-        sends only the first max_items pods.
+        sends only the first max_items pods. max_items: default the limit of the profile.
 
         Returns:
             more (true if the API has more pods) and the first max_items items. The items are empty if
@@ -543,7 +550,7 @@ class ReadTools:
         job: str,
         build_number: int,
         attempt: int = 0,
-        lines: int = 200,
+        lines: int | None = None,
         start: int | None = None,
         match: str | None = None,
     ) -> dict[str, Any]:
@@ -554,7 +561,7 @@ class ReadTools:
         - match: only the lines that contain this text (plain text, not a pattern). Each line then starts
           with its line number.
         The tool reads at most the max_ci_log_bytes of the profile; "truncated" is then true. "read" is the
-        number of lines read.
+        number of lines read. lines: default the limit of the profile.
 
         Returns:
             found=false if the build does not exist. Else found=true, read, truncated and the log.

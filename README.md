@@ -36,7 +36,7 @@ For example: `profile read: 20 tools (20 read)` (without a Concourse).
 | Setting                | `read` (default)                          | `k8s-write`                              |
 |------------------------|-------------------------------------------|------------------------------------------|
 | `tools`                | the read tools                            | the read tools and the write tools       |
-| Kubernetes client      | read-only: it refuses each change         | it sends the changes of the write tools  |
+| `read_only`            | `True`: the Kubernetes client refuses each change | `False`: the client sends the changes of the write tools |
 | `file_dirs`            | `/etc/`, `/proc/`, `/sys/`, `/var/log/`   | the same                                 |
 | `exclude_files`        | 20 globs: keys, kubeconfigs, `/etc/shadow*`, `/etc/sudoers*`, `/proc/*/environ`, `*secret*`, `*token*`, ... | the same |
 | `read_kinds`           | each kind of `k8s_get` and `k8s_list` (no Secret) | the same                         |
@@ -52,6 +52,8 @@ For example: `profile read: 20 tools (20 read)` (without a Concourse).
 
 The meaning of each setting:
 
+- `read_only`: the Kubernetes client of the server refuses each change.
+  The server gives this setting to the Platform of ktest-api.
 - `file_dirs`: `node_file` reads only under these directories.
 - `exclude_files`: the globs of the files that `node_file` refuses.
 - `read_kinds`: the kinds that `k8s_get` and `k8s_list` read.
@@ -64,8 +66,8 @@ The meaning of each setting:
 - `rate_limit`: the most calls of each tool in each minute (a sliding window of 60 seconds).
   A call over the limit gets the error "rate limit: N calls per minute".
 
-The tools have default arguments: 100 items, 200 entries, 200 lines.
-Give each `max_` setting at least that default. Else a call without that argument fails.
+A tool call without a limit argument gets the `max_` setting of the profile.
+The limit arguments are `max_items`, `max_rules`, `max_entries`, `tail` and `lines`.
 
 Each entry of `PROFILES` gives each setting. The class `Profile` has no defaults.
 

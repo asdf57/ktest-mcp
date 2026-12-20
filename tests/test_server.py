@@ -74,7 +74,7 @@ UNIT_FIELDS = (
 # The exact commands of each read tool with BASE_ARGS on the fake site, as the node splits them.
 COMMANDS: dict[str, list[list[str]]] = {
     "nodes": [],
-    "node_journal": [SUDO + JOURNAL + ["-b", "0", "-n", "200"]],
+    "node_journal": [SUDO + JOURNAL + ["-b", "0", "-n", "1000"]],
     "node_file": [["head", "-c", "65537", "--", "/etc/hostname"]],
     "node_processes": [PS],
     "node_packages": [
@@ -112,14 +112,15 @@ COMMANDS: dict[str, list[list[str]]] = {
     "k8s_pods": [],
     "ci_build_log": [],
 }
-# The exact API calls of each tool with BASE_ARGS, without the discovery of the kinds.
+# The exact API calls of each tool with BASE_ARGS, without the discovery of the kinds. A call without a
+# limit gets the limit of the profile.
 API_CALLS: dict[str, list[tuple[str, str]]] = {
     "k8s_get": [("GET", "/api/v1/namespaces/ns/configmaps/cm")],
-    "k8s_list": [("GET", "/api/v1/namespaces/ns/pods?limit=101")],
-    "k8s_logs": [("GET", "/api/v1/namespaces/ns/pods/p/log?tailLines=200&limitBytes=1048576")],
-    "k8s_events": [("GET", "/api/v1/events?limit=101")],
-    "k8s_nodes": [("GET", "/api/v1/nodes?limit=101")],
-    "k8s_pods": [("GET", "/api/v1/pods?limit=101")],
+    "k8s_list": [("GET", "/api/v1/namespaces/ns/pods?limit=501")],
+    "k8s_logs": [("GET", "/api/v1/namespaces/ns/pods/p/log?tailLines=2000&limitBytes=1048576")],
+    "k8s_events": [("GET", "/api/v1/events?limit=501")],
+    "k8s_nodes": [("GET", "/api/v1/nodes?limit=501")],
+    "k8s_pods": [("GET", "/api/v1/pods?limit=501")],
 }
 
 # Values that do harm if a shell runs them, if a program takes them as an option, or if a check of
@@ -293,7 +294,7 @@ class ReadOnlyWiredTest(SiteTestCase):
             (None, "StrictHostKeyChecking=no"),
             ("/k/known_hosts", "StrictHostKeyChecking=yes"),
         ):
-            with self.subTest(known_hosts=known_hosts), open_platform(self.options("read", known_hosts)) as api:
+            with self.subTest(known_hosts=known_hosts), open_platform(self.options("read", known_hosts), READ) as api:
                 ReadTools(api, READ).node_file("w1", "/etc/hostname")
                 argv = self.ssh_argv()[-1]
                 self.assertIn(expected, argv)
@@ -302,15 +303,22 @@ class ReadOnlyWiredTest(SiteTestCase):
                     self.assertNotIn("UserKnownHostsFile=/dev/null", argv)
 
     def test_a_write_in_the_profile_read_raises_read_only_error(self) -> None:
-        with open_platform(self.options("read")) as api:
+        with open_platform(self.options("read"), READ) as api:
             self.api.calls.clear()
             with self.assertRaises(ToolError) as caught:
                 K8sWriteTools(api, WRITE).k8s_rollout_restart("Deployment", "web", "shop")
         self.assertIsInstance(caught.exception.__cause__, ReadOnlyError)
         self.assertEqual([m for m, _ in self.api_calls() if m != "GET"], [])
 
+    def test_the_read_only_setting_of_the_profile_reaches_the_platform(self) -> None:
+        self.assertEqual((READ.read_only, WRITE.read_only), (True, False))
+        with open_platform(self.options("k8s-write"), dataclasses.replace(WRITE, read_only=True)) as api:
+            with self.assertRaises(ToolError) as caught:
+                K8sWriteTools(api, WRITE).k8s_cordon("w1")
+        self.assertIsInstance(caught.exception.__cause__, ReadOnlyError)
+
     def test_a_write_in_the_profile_k8s_write_reaches_the_api(self) -> None:
-        with open_platform(self.options("k8s-write")) as api:
+        with open_platform(self.options("k8s-write"), WRITE) as api:
             self.api.calls.clear()
             with self.assertRaisesRegex(ToolError, "the fake API only reads"):
                 K8sWriteTools(api, WRITE).k8s_cordon("w1")
@@ -581,6 +589,25 @@ class MaxItemsTest(unittest.TestCase):
         api.k8s.nodes.assert_called_once_with(limit=2)
         api.k8s.pods.assert_called_once_with(namespace=None, selector=None, node=None, limit=6)
         api.k8s.events.assert_called_once_with(namespace=None, object_name=None, warnings_only=False, limit=501)
+
+    def test_a_call_without_a_limit_gets_the_limit_of_the_profile(self) -> None:
+        api = no_nodes()
+        api.k8s.nodes.return_value = [K8sNode.from_raw({"metadata": {"name": n}}) for n in ("a", "b", "c")]
+        api.k8s.pods.return_value = api.k8s.events.return_value = api.k8s.list.return_value = []
+        api.k8s.logs.return_value = ""
+        strict = dataclasses.replace(READ, max_items=2, max_lines=3, max_entries=4)
+        read = ReadTools(api, strict)
+        found = read.k8s_nodes()
+        self.assertEqual((found["more"], [n["name"] for n in found["items"]]), (True, ["a", "b"]))
+        read.k8s_pods()
+        read.k8s_events()
+        read.k8s_list("Pod")
+        read.k8s_logs("ns", "p")
+        api.k8s.nodes.assert_called_once_with(limit=3)
+        api.k8s.pods.assert_called_once_with(namespace=None, selector=None, node=None, limit=3)
+        api.k8s.events.assert_called_once_with(namespace=None, object_name=None, warnings_only=False, limit=3)
+        self.assertEqual(api.k8s.list.call_args.kwargs["limit"], 3)
+        self.assertEqual(api.k8s.logs.call_args.kwargs["tail"], 3)
 
     def test_max_items_out_of_range_is_refused(self) -> None:
         api = no_nodes()

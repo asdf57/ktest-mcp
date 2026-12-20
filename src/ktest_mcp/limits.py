@@ -9,14 +9,17 @@ from mcp.server.mcpserver.exceptions import ToolError
 TEXT_LIMIT = 200  # characters of a literal search text
 
 
-def at_most(limit: int, value: int, what: str) -> int:
-    """Check that a limit of the agent is from 1 to limit.
+def at_most(limit: int, value: int | None, what: str) -> int:
+    """Check that a limit of the agent is from 1 to limit. None (the agent gives no value) is the limit
+    of the profile.
 
     Returns:
-        The value, unchanged.
+        The value, unchanged, or limit if the value is None.
 
     Raises:
         ToolError: the value is less than 1 or more than limit."""
+    if value is None:
+        return limit
     if not 1 <= value <= limit:
         raise ToolError(f"{what} must be from 1 to {limit}")
     return value

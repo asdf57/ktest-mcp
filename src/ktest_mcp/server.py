@@ -8,9 +8,9 @@ the token. The server refuses a request whose Host or Origin header names a host
 host, a localhost form, or an --allowed-host: a web page in a browser cannot call it (DNS rebinding).
 
 The server offers the tools of one profile (profiles.py). In the profile "read" (the default), its
-Kubernetes client is read-only (read_only=True). The server is the limit. Give the agent only these
-tools: no shell, no file tools, no web. Each call of a tool goes to stderr: the tool, the arguments,
-the profile and the size of the answer.
+Kubernetes client is read-only (the read_only setting of the profile). The server is the limit. Give
+the agent only these tools: no shell, no file tools, no web. Each call of a tool goes to stderr: the
+tool, the arguments, the profile and the size of the answer.
 """
 
 import argparse
@@ -155,9 +155,10 @@ def ssh_options(known_hosts: str | None) -> list[str]:
     return ["StrictHostKeyChecking=yes", f"UserKnownHostsFile={known_hosts}"]
 
 
-def open_platform(a: argparse.Namespace) -> Platform:
-    """Open the Platform of the site from the options. In the profile read, its Kubernetes client is
-    read-only. With --known-hosts, SSH checks the host keys.
+def open_platform(a: argparse.Namespace, profile: Profile) -> Platform:
+    """Open the Platform of the site from the options. The read_only setting of the profile goes to the
+    Platform: a read-only Kubernetes client refuses each change. With --known-hosts, SSH checks the host
+    keys.
 
     Returns:
         The Platform.
@@ -176,7 +177,7 @@ def open_platform(a: argparse.Namespace) -> Platform:
         user=a.user,
         ssh_options=ssh_options(a.known_hosts),
         share_connections=True,
-        read_only=a.profile == "read",
+        read_only=profile.read_only,
     )
 
 
@@ -250,8 +251,9 @@ def main() -> None:
         ci = concourse.Concourse(a.concourse_url, a.concourse_user, password, team=a.concourse_team)
     # stdout carries the MCP messages, so the log goes to stderr.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
-    with open_platform(a) as api:
-        server = build(a.profile, PROFILES[a.profile], api, ci)
+    profile = PROFILES[a.profile]
+    with open_platform(a, profile) as api:
+        server = build(a.profile, profile, api, ci)
         if a.http is None:
             server.run("stdio")
             return

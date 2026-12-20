@@ -18,11 +18,11 @@ from .tools import K8sWriteTools, ReadTools
 
 @dataclasses.dataclass(frozen=True)
 class Profile:
-    """The settings of a server that decide what an agent may touch, and how much. The tools have default
-    arguments (100 items, 200 entries, 200 lines). Give each max_ setting at least that default. Else a
-    call without that argument fails."""
+    """The settings of a server that decide what an agent may touch, and how much. A tool call without a
+    limit argument (max_items, max_entries, tail, lines) gets the max_ setting of the profile."""
 
     tools: tuple[type, ...]  # the tool classes
+    read_only: bool  # the Kubernetes client of the server refuses each change
     file_dirs: tuple[str, ...]  # node_file reads only under these directories (each ends with "/")
     exclude_files: tuple[str, ...]  # the globs of the files that node_file refuses
     read_kinds: tuple[ReadKind, ...]  # the kinds that k8s_get and k8s_list read
@@ -38,9 +38,10 @@ class Profile:
 
 
 PROFILES: dict[str, Profile] = {
-    # Only reads. The Kubernetes client of the server is read-only.
+    # Only reads.
     "read": Profile(
         tools=(ReadTools,),
+        read_only=True,
         file_dirs=("/etc/", "/proc/", "/sys/", "/var/log/"),
         exclude_files=(
             "/etc/shadow*",
@@ -78,6 +79,7 @@ PROFILES: dict[str, Profile] = {
     # The reads, and the Kubernetes write tools.
     "k8s-write": Profile(
         tools=(ReadTools, K8sWriteTools),
+        read_only=False,
         file_dirs=("/etc/", "/proc/", "/sys/", "/var/log/"),
         exclude_files=(
             "/etc/shadow*",
