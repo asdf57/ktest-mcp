@@ -961,14 +961,37 @@ CATEGORIES: dict[type, str] = {ReadTools: "read", K8sWriteTools: "k8s-write"}
 AUDIT_LIMIT = 200  # characters of the arguments in the log line of a call
 
 
+class RateLimit:
+    """At most per_minute calls of each tool in each 60 seconds (a sliding window), in this process."""
+
+    def __init__(self, per_minute: int) -> None:
+        """Keep the limit. Raises nothing."""
+        self.per_minute = per_minute
+        self.calls: dict[str, collections.deque[float]] = {}
+
+    def count(self, tool: str, now: float) -> None:
+        """Count one call of the tool at the time now (seconds, monotonic). Returns nothing.
+
+        Raises:
+            ToolError: the tool had per_minute calls in the last 60 seconds. The call is not counted."""
+        window = self.calls.setdefault(tool, collections.deque())
+        while window and now - window[0] >= 60:
+            window.popleft()
+        if len(window) >= self.per_minute:
+            raise ToolError(f"rate limit: {self.per_minute} calls per minute")
+        window.append(now)
+
+
 class AuditedServer(MCPServer):
     """An MCPServer that writes one log line for each call of a tool: the tool, the arguments (at most
-    200 characters, as JSON), the profile, the outcome and the characters of the answer."""
+    200 characters, as JSON), the profile, the outcome and the characters of the answer. With a
+    RateLimit, it refuses a call over the limit."""
 
-    def __init__(self, profile: str) -> None:
+    def __init__(self, profile: str, rate_limit: RateLimit | None = None) -> None:
         """Make the server for the profile. It has no tools yet. Raises nothing."""
         super().__init__("ktest-mcp", instructions=INSTRUCTIONS)
         self.profile = profile
+        self.rate_limit = rate_limit
 
     @override
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None) -> Any:
@@ -978,9 +1001,12 @@ class AuditedServer(MCPServer):
             The result of MCPServer.call_tool.
 
         Raises:
-            ToolError: as MCPServer.call_tool. The log line tells "error" then."""
+            ToolError: as MCPServer.call_tool, or the call is over the rate limit. The log line tells
+                "error" then."""
         outcome, size = "error", 0
         try:
+            if self.rate_limit is not None:
+                self.rate_limit.count(name, time.monotonic())
             result = await super().call_tool(name, arguments, context)
             outcome, size = "ok", answer_size(result)
             return result
@@ -1001,9 +1027,11 @@ def answer_size(result: Any) -> int:
     return sum(len(getattr(c, "text", "") or "") for c in content)
 
 
-def build(profile: str, api: Platform, ci: concourse.Concourse | None = None) -> MCPServer:
-    """Make the server with the tools of the profile. Without a Concourse: no ci_build_log. It logs the
-    count of the tools.
+def build(
+    profile: str, api: Platform, ci: concourse.Concourse | None = None, rate_limit: int | None = None
+) -> MCPServer:
+    """Make the server with the tools of the profile. Without a Concourse: no ci_build_log. With
+    rate_limit, each tool takes at most that many calls per minute. It logs the count of the tools.
 
     Returns:
         The MCPServer. It does not run yet.
@@ -1016,7 +1044,7 @@ def build(profile: str, api: Platform, ci: concourse.Concourse | None = None) ->
         K8sWriteTools: K8sWriteTools(api),
     }
     skip = set() if ci is not None else {"ci_build_log"}
-    server = AuditedServer(profile)
+    server = AuditedServer(profile, RateLimit(rate_limit) if rate_limit else None)
     counts = []
     for cls in chosen.tools:
         names = [n for n in tool_names(cls) if n not in skip]
@@ -1040,6 +1068,19 @@ def http_address(value: str) -> tuple[str, int]:
     if not port.isdigit() or not 1 <= int(port) <= 65535:
         raise argparse.ArgumentTypeError(f"{value!r}: give HOST:PORT, with a port from 1 to 65535")
     return host.removeprefix("[").removesuffix("]") or "127.0.0.1", int(port)
+
+
+def positive(value: str) -> int:
+    """Read a number of 1 or more for an option.
+
+    Returns:
+        The number.
+
+    Raises:
+        argparse.ArgumentTypeError: the value is not a number of 1 or more."""
+    if not value.isdigit() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"{value!r}: give a number of 1 or more")
+    return int(value)
 
 
 def loopback(host: str) -> bool:
@@ -1226,6 +1267,12 @@ def main() -> None:
         help="with --http: a host name or address (no port) that clients use for the server. "
         "The bind host and localhost are always allowed. Give the option once for each name",
     )
+    parser.add_argument(
+        "--rate-limit",
+        type=positive,
+        metavar="N",
+        help="at most N calls of each tool in each minute (default: no limit)",
+    )
     a = parser.parse_args()
     token = None
     if a.token_file:
@@ -1246,7 +1293,7 @@ def main() -> None:
     # stdout carries the MCP messages, so the log goes to stderr.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     with open_platform(a) as api:
-        server = build(a.profile, api, ci)
+        server = build(a.profile, api, ci, a.rate_limit)
         if a.http is None:
             server.run("stdio")
             return

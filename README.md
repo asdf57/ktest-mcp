@@ -40,6 +40,9 @@ The options:
 - `--inventory`: the Ansible inventory of the nodes. This option is necessary.
 - `--user`, `--ssh-key`: the SSH user and its private key. The default user comes from the
   inventory.
+- `--rate-limit N`: each tool takes at most N calls in each minute (a sliding window of 60
+  seconds). A call over the limit gets the error "rate limit: N calls per minute". The default is no
+  limit.
 - `--known-hosts FILE`: SSH checks the host key of each node against this known_hosts file. It
   refuses a node that is not in the file, or that has a different key. Without this option, SSH does
   not check the host keys.

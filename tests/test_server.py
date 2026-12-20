@@ -15,6 +15,7 @@ from ktest_api import Error, Event, Journal, JSONError, ReadOnlyError
 from ktest_mcp.server import (
     CERTIFICATES,
     PROFILES,
+    RateLimit,
     REMOVED,
     SECRET_GLOBS,
     K8sWriteTools,
@@ -457,6 +458,28 @@ class RefusalTest(unittest.TestCase):
         for name, kwargs in wrong:
             with self.assertRaises(ToolError, msg=f"{name} {kwargs}"):
                 getattr(tools, name)(**kwargs)
+
+
+class RateLimitTest(unittest.TestCase):
+    def test_a_sliding_window_for_each_tool(self) -> None:
+        limit = RateLimit(2)
+        limit.count("nodes", 0.0)
+        limit.count("nodes", 10.0)
+        limit.count("k8s_nodes", 10.0)  # another tool has its own window
+        with self.assertRaisesRegex(ToolError, "rate limit: 2 calls per minute"):
+            limit.count("nodes", 59.0)
+        limit.count("nodes", 60.0)  # the call at 0.0 is out of the window
+        with self.assertRaisesRegex(ToolError, "rate limit"):
+            limit.count("nodes", 69.0)
+
+    def test_the_server_refuses_a_call_over_the_limit(self) -> None:
+        with self.assertLogs("ktest_mcp"):
+            server = build("read", no_nodes(), rate_limit=1)
+        with self.assertLogs("ktest_mcp"):
+            call(server, "nodes", {})
+        with self.assertLogs("ktest_mcp") as logs, self.assertRaisesRegex(ToolError, "rate limit: 1 calls per minute"):
+            call(server, "nodes", {})
+        self.assertIn("call nodes {} profile=read error size=0", logs.output[-1])
 
 
 class RedactTest(unittest.TestCase):

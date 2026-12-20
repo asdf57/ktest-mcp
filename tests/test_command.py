@@ -48,6 +48,11 @@ class CommandTest(unittest.TestCase):
             done = ktest_mcp("--inventory", "hosts.yaml", "--token-file", str(path))
             self.assertIn("--token-file needs --http", done.stderr)
 
+    def test_a_wrong_rate_limit_stops_the_start(self) -> None:
+        done = ktest_mcp("--inventory", "hosts.yaml", "--rate-limit", "0")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("give a number of 1 or more", done.stderr)
+
     def test_a_concourse_needs_the_password(self) -> None:
         done = ktest_mcp("--inventory", "hosts.yaml", "--concourse-url", "https://ci.example")
         self.assertEqual(done.returncode, 2)
