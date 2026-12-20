@@ -137,6 +137,57 @@ Then ask questions in plain words. Examples:
 - "The CI job deploy-web failed. Read its build log and find the cause in the cluster."
 - "Read the Secret of the ServiceAccount default." The agent must tell you that it cannot.
 
+## Run the server in a container
+
+The `Dockerfile` makes an image that serves MCP over HTTP on port 8080. One container serves one
+profile. For two profiles, run two containers with different ports and different tokens.
+
+Build the image. Give your user ID, so that the container user can read the files that you mount:
+
+```sh
+docker build --build-arg UID="$(id -u)" -t ktest-mcp .
+```
+
+Make a token file that only you can read:
+
+```sh
+head -c 32 /dev/urandom | base64 > token
+chmod 600 token
+```
+
+Run the container. Mount the inventory, the SSH key, the kubeconfig and the token read-only, at the
+paths of the command of the image:
+
+```sh
+docker run -d --name ktest-mcp -p 127.0.0.1:8080:8080 -e PROFILE=read \
+  -v "$PWD/hosts.yaml:/etc/ktest-mcp/inventory.yaml:ro" \
+  -v "$PWD/ssh_key:/etc/ktest-mcp/ssh_key:ro" \
+  -v "$PWD/kubeconfig:/etc/ktest-mcp/kubeconfig:ro" \
+  -v "$PWD/token:/run/secrets/ktest-mcp-token:ro" \
+  ktest-mcp
+```
+
+The image runs this command:
+
+```sh
+ktest-mcp --inventory /etc/ktest-mcp/inventory.yaml --ssh-key /etc/ktest-mcp/ssh_key \
+  --kubeconfig /etc/ktest-mcp/kubeconfig --http 0.0.0.0:8080 \
+  --token-file /run/secrets/ktest-mcp-token --profile "${PROFILE:-read}"
+```
+
+`PROFILE` selects the profile: `read` (the default) or `k8s-write`. To use other options, give the
+full command after the image name. If the clients use a name for the server, add
+`--allowed-host <name>`.
+
+The client sends the token in each request. For example, in Claude Code:
+
+```sh
+claude mcp add --transport http ktest http://127.0.0.1:8080/mcp --header "Authorization: Bearer $(cat token)"
+```
+
+The agent must have no access to the container, to its files, or to Docker. With access to one of
+them, the agent can read the SSH key, the kubeconfig and the token, and go around the server.
+
 ## The tools
 
 The profile `read` has the read tools. They read data and change nothing:
