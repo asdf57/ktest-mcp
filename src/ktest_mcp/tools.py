@@ -1,19 +1,22 @@
-"""The tools: ReadTools (they change nothing) and K8sWriteTools (they change Kubernetes objects). Each
-public method of a tool class is a tool."""
+"""The tools: ReadTools (they change nothing). Each public method of a tool class is a tool.
+
+A tool calls only methods of ktest-api that run a fixed command or a fixed API request. No tool calls
+node.run(): ktest-api cannot judge an arbitrary command. tests/test_no_run.py fails if one does. The
+Limits of the profile (ktest-api) refuse a kind, a path or a size; a tool passes the optional value of
+the agent, and ktest-api uses the smaller of the value and the limit."""
 
 import collections
 import dataclasses
 import re
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ktest_api import Error, Event, JSONError, K8sNode, Node, Platform, RestartKind, Table, concourse
+from ktest_api import Error, Event, JSONError, K8sNode, Node, Platform, Table, concourse
 
-from .files import FILE_TIMEOUT, file_refusal
-from .limits import TEXT_LIMIT, at_most
+from .limits import TEXT_LIMIT
 from .redact import ReadKind, api_version, redact
 
 if TYPE_CHECKING:
@@ -22,7 +25,9 @@ if TYPE_CHECKING:
 P = ParamSpec("P")
 R = TypeVar("R")
 
-ScaleTarget = Literal["Deployment", "StatefulSet"]  # the kinds that k8s_scale changes
+FILE_TIMEOUT = 10  # seconds for one read of node_file: the node ends a read that blocks (a FIFO)
+
+CI_LOG_BYTES = 200_000_000  # ci_build_log stops reading a build log after this many bytes
 
 # The certificates of a kubeadm cluster.
 CERTIFICATES = [
@@ -93,6 +98,18 @@ def parse_loadavg(node: str, text: str) -> dict[str, str]:
     return {"1m": words[0], "5m": words[1], "15m": words[2], "running/total": words[3]}
 
 
+def file_text(node: Node, path: str) -> str | None:
+    """Read a file for a tool with node.file(), in FILE_TIMEOUT seconds.
+
+    Returns:
+        The text of the file, or None if the file does not exist.
+
+    Raises:
+        ToolError: node.file() raises a ktest_api.Error (for example Refused)."""
+    found = ask(node.file, path, timeout=FILE_TIMEOUT)
+    return found.text if found is not None else None
+
+
 def as_dicts(items: list[Any]) -> list[dict[str, Any]]:
     """Convert dataclass objects to dicts.
 
@@ -121,13 +138,17 @@ class ReadTools:
             raise ToolError(f"no node {name!r}; nodes: {[n.name for n in self.api.nodes]}")
         return node
 
-    def _api_version(self, kind: str) -> str:
-        """Returns the apiVersion of a kind that the profile reads. Raises ToolError if the read_kinds of
-        the profile do not have the kind."""
-        if kind not in self.profile.read_kinds:
-            kinds = ", ".join(self.profile.read_kinds)
-            raise ToolError(f"the profile does not read the kind {kind}; the kinds: {kinds}")
-        return api_version(kind)
+    def _more(self, count: int, asked: int | None) -> bool:
+        """Tell if a list can have more items: it has as many items as its limit. The limit is the smaller
+        of the value of the agent and the max_items of the profile (ktest-api applies it).
+
+        Returns:
+            True if count is the limit. False if there is no limit.
+
+        Raises:
+            Nothing."""
+        limits = [n for n in (asked, self.profile.limits.max_items) if n is not None]
+        return bool(limits) and count >= min(limits)
 
     def nodes(self) -> list[dict[str, Any]]:
         """The nodes of the site: the name to give the other tools, the address, the inventory groups,
@@ -159,20 +180,19 @@ class ReadTools:
         since/until: a journalctl time ("-10m", "2026-12-15 10:00:00"). text: only the entries whose
         message contains this text (literal, case-sensitive, at most 200 characters). priority: for
         example "err" or "0..3". kernel=true gives the kernel messages (as dmesg). t is the seconds
-        since the boot. The node sends only the newest max_entries entries that match. max_entries: default
-        the limit of the profile.
+        since the boot. The node sends only the newest max_entries entries that match. The profile has a
+        limit: a larger value or no value gives the limit.
 
         Returns:
             matched (the count of entries that the node sent) and the entries, oldest first. The entries
             are empty if nothing matches or the boot is not in the journal.
 
         Raises:
-            ToolError: the node is not in the site; text has a wrong length; max_entries is not from 1 to the limit of
-                the profile; a unit, a priority or a time has a wrong form. A failure of ktest-api (SSH, a command, the
-                API, the time) also gives a ToolError with its message."""
+            ToolError: the node is not in the site; text has a wrong length; max_entries is less than 1; a unit,
+                a priority or a time has a wrong form. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
         if text is not None and not 1 <= len(text) <= TEXT_LIMIT:
             raise ToolError(f"text must have 1 to {TEXT_LIMIT} characters")
-        limit = at_most(self.profile.max_entries, max_entries, "max_entries")
         j = ask(
             self._node(node).journal.entries,
             units=units,
@@ -182,44 +202,29 @@ class ReadTools:
             until=until,
             priority=priority,
             kernel=kernel,
-            max_entries=limit,
-            limit=limit,
+            max_entries=None,
+            limit=max_entries,
         )
         return {"matched": j.matched, "entries": as_dicts(j.entries)}
 
     def node_file(self, node: str, path: str) -> dict[str, Any]:
-        """The content of a file on a node under the directories of the profile (/etc, /proc, /sys and
-        /var/log in the profiles of today). A sysctl is also a file.
-        The tool reads as the SSH user, without sudo. It refuses the files that the profile of the server
-        excludes (keys, kubeconfigs, /etc/shadow, ...) and files that do not end (/proc/kmsg, ...). The answer has at
-        most the max_file_bytes of the profile: truncated tells if the file is longer.
+        """The content of a file on a node, in the paths of the profile: /etc, /var/log, /proc/sys, and a few
+        files under /proc and /sys. A sysctl is also a file. The tool reads as the SSH user, without sudo. It
+        refuses the files that the profile excludes (keys, kubeconfigs, /etc/shadow, ...), and a symlink to
+        a path outside the profile. The answer has at most the max_file_bytes of the profile: truncated
+        tells if the file is longer. A read that does not end in 10 seconds (a FIFO) fails.
 
         Returns:
             exists=false if the file does not exist. Else exists=true, truncated and the content.
 
         Raises:
-            ToolError: the node is not in the site; the tool refuses the path; the node refuses the
-                read (permission denied); the path is not a file that head can read. A failure of
-                ktest-api (SSH, the time) also gives a ToolError with its message."""
-        why = file_refusal(path, self.profile.file_dirs, self.profile.exclude_files)
-        if why:
-            raise ToolError(f"{path}: {why}")
-        n = self._node(node)
-        size = self.profile.max_file_bytes
-        cmd = ["head", "-c", str(size + 1), "--", path]
-        res = ask(n.run, cmd, sudo=False, check=False, timeout=FILE_TIMEOUT)
-        if res.rc != 0:
-            if "No such file or directory" in res.stderr:
-                return {"exists": False}
-            if "Permission denied" in res.stderr:
-                raise ToolError(f"{n.name}: {path}: the node refuses: permission denied")
-            raise ToolError(f"{n.name}: {path}: head exited {res.rc}: {res.stderr.strip()[:500] or 'no output'}")
-        data = res.stdout.encode()
-        return {
-            "exists": True,
-            "truncated": len(data) > size,
-            "content": data[:size].decode(errors="ignore"),
-        }
+            ToolError: the node is not in the site; the profile refuses the path or its real path; the node
+                refuses the read (permission denied); the path is not a file that head can read. A failure
+                of ktest-api (SSH, the time) also gives a ToolError with its message."""
+        found = ask(self._node(node).file, path, timeout=FILE_TIMEOUT)
+        if found is None:
+            return {"exists": False}
+        return {"exists": True, "truncated": found.truncated, "content": found.text}
 
     def node_processes(self, node: str, name: str = "") -> list[dict[str, Any]]:
         """The processes on a node whose command name contains name (literal; empty: all). Each has
@@ -251,20 +256,17 @@ class ReadTools:
         """A short form for common kernel problems: hung tasks, OOM kills, Oops and BUG, lockups,
         segfaults, disk I/O errors, a full conntrack table. boot: 0 is the current boot, -1 the previous,
         null all boots. For other messages, or the messages around one, use node_journal with kernel=true
-        and since/until. max_entries: default the limit of the profile.
+        and since/until. max_entries: the most entries in the answer (default: each entry that the node
+        sends; the profile limits them).
 
         Returns:
             matched (the count of entries that match) and the entries. The entries are empty if there
             is no problem.
 
         Raises:
-            ToolError: the node is not in the site; max_entries is not from 1 to the limit of the profile. A failure of
-                ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
-        j = ask(
-            self._node(node).journal.kernel_problems,
-            boot=boot,
-            max_entries=at_most(self.profile.max_entries, max_entries, "max_entries"),
-        )
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
+        j = ask(self._node(node).journal.kernel_problems, boot=boot, max_entries=max_entries)
         return {"matched": j.matched, "entries": as_dicts(j.entries)}
 
     def node_journal_boots(self, node: str) -> list[dict[str, Any]]:
@@ -293,14 +295,14 @@ class ReadTools:
                 failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its
                 message."""
         n = self._node(node)
-        mem = ask(parse_meminfo, n.name, ask(n.file, "/proc/meminfo") or "")
-        load = ask(parse_loadavg, n.name, ask(n.file, "/proc/loadavg") or "")
+        mem = ask(parse_meminfo, n.name, file_text(n, "/proc/meminfo") or "")
+        load = ask(parse_loadavg, n.name, file_text(n, "/proc/loadavg") or "")
         keys = ("MemTotal", "MemAvailable", "Cached", "SwapTotal", "SwapFree")
         return {
             "memory_mib": {k: mem.get(k) for k in keys},
             "load": load,
-            "cpus_online": (ask(n.file, "/sys/devices/system/cpu/online") or "").strip(),
-            "pressure": {x: ask(n.file, f"/proc/pressure/{x}") for x in PRESSURE},
+            "cpus_online": (file_text(n, "/sys/devices/system/cpu/online") or "").strip(),
+            "pressure": {x: file_text(n, f"/proc/pressure/{x}") for x in PRESSURE},
         }
 
     def node_filesystems(self, node: str, pseudo: bool = False) -> list[dict[str, Any]]:
@@ -340,21 +342,20 @@ class ReadTools:
         return found
 
     def node_iptables(
-        self, node: str, table: Table = "filter", chain: str | None = None, max_rules: int | None = None
+        self, node: str, table: Table = "filter", chain: str | None = None, max_rules: int = 500
     ) -> dict[str, Any]:
         """The IPv4 iptables rules of a node. table: filter, nat, mangle, raw or security. Without chain: each chain
-        and its number of rules. With chain: the first max_rules rules of that chain. max_rules: default the
-        limit of the profile.
+        and its number of rules. With chain: the first max_rules rules of that chain.
 
         Returns:
             Without chain: the count of rules and the count for each chain. With chain: rules_total
             and the first max_rules rules.
 
         Raises:
-            ToolError: the node is not in the site; max_rules is not from 1 to the limit of the profile; the table has
-                no such chain. A failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with
-                its message."""
-        limit = at_most(self.profile.max_items, max_rules, "max_rules")
+            ToolError: the node is not in the site; max_rules is less than 1; the table has no such chain. A
+                failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
+        if max_rules < 1:
+            raise ToolError("max_rules must be 1 or more")
         chains = ask(self._node(node).netns.iptables, table)
         if chain is None:
             return {
@@ -365,7 +366,7 @@ class ReadTools:
         if chain not in chains:
             raise ToolError(f"{node}: table {table} has no chain {chain}")
         rules = chains[chain]
-        return {"table": table, "chain": chain, "rules_total": len(rules), "rules": rules[:limit]}
+        return {"table": table, "chain": chain, "rules_total": len(rules), "rules": rules[:max_rules]}
 
     def node_containers(self, node: str, state: str | None = None) -> list[dict[str, Any]]:
         """The containers of the container runtime on a node, also the exited ones, oldest first.
@@ -413,7 +414,7 @@ class ReadTools:
             ToolError: the profile does not read the kind; a name has a wrong form; the API does not know the
                 kind or refuses the call. A failure of ktest-api (the API, the time) also gives a
                 ToolError with its message."""
-        found = ask(self.api.k8s.get, self._api_version(kind), kind, name, namespace)
+        found = ask(self.api.k8s.get, api_version(kind), kind, name, namespace)
         return redact(found) if found is not None else None
 
     def k8s_list(
@@ -426,55 +427,45 @@ class ReadTools:
         max_items: int | None = None,
     ) -> dict[str, Any]:
         """The Kubernetes objects of a kind in the list (no Secrets), in one namespace or in all namespaces:
-        the first max_items (the API sends only these), and if there are more. The values are removed as
-        in k8s_get. max_items: default the limit of the profile.
+        the first max_items (the API sends only these). The values are removed as in k8s_get. The profile
+        has a limit: a larger value or no value gives the limit.
 
         Returns:
-            more (true if the API has more objects) and the first max_items items. The items are empty if
-            none matches.
+            more (true if the list has as many items as the limit: the API can have more) and the items.
+            The items are empty if none matches.
 
         Raises:
-            ToolError: the profile does not read the kind; max_items is not from 1 to the limit of the profile; the API
-                does not know the kind or refuses the call. A failure of ktest-api (the API, the time) also gives a
-                ToolError with its message."""
-        limit = at_most(self.profile.max_items, max_items, "max_items")
+            ToolError: the profile does not read the kind; max_items is less than 1; the API does not know the
+                kind or refuses the call. A failure of ktest-api (the API, the time) also gives a ToolError
+                with its message."""
         found = ask(
             self.api.k8s.list,
-            self._api_version(kind),
+            api_version(kind),
             kind,
             namespace=namespace,
             all_namespaces=all_namespaces,
             label_selector=label_selector,
             field_selector=field_selector,
-            limit=limit + 1,
+            limit=max_items,
         )
-        return {"more": len(found) > limit, "items": [redact(i) for i in found[:limit]]}
+        return {"more": self._more(len(found), max_items), "items": [redact(i) for i in found]}
 
     def k8s_logs(
-        self, namespace: str, pod: str, container: str | None = None, tail: int | None = None, previous: bool = False
+        self, namespace: str, pod: str, container: str | None = None, tail: int = 2000, previous: bool = False
     ) -> str | None:
-        """The log of a container of a pod: the last `tail` lines, at most the max_pod_log_bytes of the
-        profile (the API cuts the rest). previous=true gives the log of the container before its last
-        restart. tail: default the limit of the profile.
+        """The log of a container of a pod: the last `tail` lines, at most the max_log_bytes of the profile
+        (the API cuts the rest). previous=true gives the log of the container before its last restart.
 
         Returns:
             The log, or null if the pod or the container does not exist, or (previous=true) if the
             container has no earlier run.
 
         Raises:
-            ToolError: tail is not from 1 to the limit of the profile; a name has a wrong form; the API refuses the
-                call. A failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its
-                message."""
-        tail = at_most(self.profile.max_lines, tail, "tail")
-        return ask(
-            self.api.k8s.logs,
-            namespace,
-            pod,
-            container=container,
-            tail=tail,
-            previous=previous,
-            limit_bytes=self.profile.max_pod_log_bytes,
-        )
+            ToolError: tail is less than 1; a name has a wrong form; the API refuses the call. A failure of
+                ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
+        if tail < 1:
+            raise ToolError("tail must be 1 or more")
+        return ask(self.api.k8s.logs, namespace, pod, container=container, tail=tail, previous=previous)
 
     def k8s_events(
         self,
@@ -485,41 +476,39 @@ class ReadTools:
     ) -> dict[str, Any]:
         """The Kubernetes events: the reason why a pod does not start, is killed or restarts. namespace:
         null for all namespaces. object_name: only the events of that object. The API sends only the
-        first max_items events, in its own order, not the oldest. The tool sorts them, oldest first.
-        max_items: default the limit of the profile.
+        first max_items events, in its own order, not the oldest. The tool sorts them, oldest first. The
+        profile has a limit: a larger value or no value gives the limit.
 
         Returns:
-            more (true if the API has more events) and the first max_items items. The items are empty if
-            none matches.
+            more (true if the list has as many items as the limit: the API can have more) and the items.
+            The items are empty if none matches.
 
         Raises:
-            ToolError: max_items is not from 1 to the limit of the profile; a name has a wrong form; the API refuses the
-                call. A failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its
-                message."""
-        limit = at_most(self.profile.max_items, max_items, "max_items")
+            ToolError: max_items is less than 1; a name has a wrong form; the API refuses the call. A failure
+                of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
         events = ask(
             self.api.k8s.events,
             namespace=namespace,
             object_name=object_name,
             warnings_only=warnings_only,
-            limit=limit + 1,
+            limit=max_items,
         )
-        return {"more": len(events) > limit, "items": [event_row(e) for e in events[:limit]]}
+        return {"more": self._more(len(events), max_items), "items": [event_row(e) for e in events]}
 
     def k8s_nodes(self, max_items: int | None = None) -> dict[str, Any]:
         """The nodes as the API sees them: the conditions (Ready, MemoryPressure, DiskPressure, ...),
         the taints, if they are cordoned, the allocatable resources and the versions. The API sends only
-        the first max_items nodes. max_items: default the limit of the profile.
+        the first max_items nodes. The profile has a limit: a larger value or no value gives the limit.
 
         Returns:
-            more (true if the API has more nodes) and one item for each of the first max_items nodes.
+            more (true if the list has as many items as the limit: the API can have more) and one item for
+            each node.
 
         Raises:
-            ToolError: max_items is not from 1 to the limit of the profile; the API refuses the call. A failure of
-                ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
-        limit = at_most(self.profile.max_items, max_items, "max_items")
-        nodes = ask(self.api.k8s.nodes, limit=limit + 1)
-        return {"more": len(nodes) > limit, "items": [node_row(n) for n in nodes[:limit]]}
+            ToolError: max_items is less than 1; the API refuses the call. A failure of ktest-api (SSH, a
+                command, the API, the time) also gives a ToolError with its message."""
+        nodes = ask(self.api.k8s.nodes, limit=max_items)
+        return {"more": self._more(len(nodes), max_items), "items": [node_row(n) for n in nodes]}
 
     def k8s_pods(
         self,
@@ -529,20 +518,20 @@ class ReadTools:
         max_items: int | None = None,
     ) -> dict[str, Any]:
         """The pods, with the state as the STATUS column of kubectl, ready, restarts and the node. The API
-        sends only the first max_items pods. max_items: default the limit of the profile.
+        sends only the first max_items pods. The profile has a limit: a larger value or no value gives the
+        limit.
 
         Returns:
-            more (true if the API has more pods) and the first max_items items. The items are empty if
-            none matches.
+            more (true if the list has as many items as the limit: the API can have more) and the items.
+            The items are empty if none matches.
 
         Raises:
-            ToolError: max_items is not from 1 to the limit of the profile; a namespace, a selector or a node name has a
-                wrong form; the API refuses the call. A failure of ktest-api (SSH, a command, the API, the time) also
-                gives a ToolError with its message."""
-        limit = at_most(self.profile.max_items, max_items, "max_items")
-        pods = ask(self.api.k8s.pods, namespace=namespace, selector=selector, node=node, limit=limit + 1)
-        rows = [{k: v for k, v in dataclasses.asdict(p).items() if k != "raw"} for p in pods[:limit]]
-        return {"more": len(pods) > limit, "items": rows}
+            ToolError: max_items is less than 1; a namespace, a selector or a node name has a wrong form; the
+                API refuses the call. A failure of ktest-api (SSH, a command, the API, the time) also gives a
+                ToolError with its message."""
+        pods = ask(self.api.k8s.pods, namespace=namespace, selector=selector, node=node, limit=max_items)
+        rows = [{k: v for k, v in dataclasses.asdict(p).items() if k != "raw"} for p in pods]
+        return {"more": self._more(len(pods), max_items), "items": rows}
 
     def ci_build_log(
         self,
@@ -550,7 +539,7 @@ class ReadTools:
         job: str,
         build_number: int,
         attempt: int = 0,
-        lines: int | None = None,
+        lines: int = 2000,
         start: int | None = None,
         match: str | None = None,
     ) -> dict[str, Any]:
@@ -560,32 +549,31 @@ class ReadTools:
           the tool stops reading there, so this is quick for a large log.
         - match: only the lines that contain this text (plain text, not a pattern). Each line then starts
           with its line number.
-        The tool reads at most the max_ci_log_bytes of the profile; "truncated" is then true. "read" is the
-        number of lines read. lines: default the limit of the profile.
+        The tool reads at most 200 MB of the log; "truncated" is then true. "read" is the number of lines
+        read.
 
         Returns:
             found=false if the build does not exist. Else found=true, read, truncated and the log.
 
         Raises:
-            ToolError: the server has no Concourse; lines is not from 1 to the limit of the profile; start is less than
-                1; Concourse refuses the call or the log stream breaks. A failure of ktest-api (SSH, a command, the API,
+            ToolError: the server has no Concourse; lines or start is less than 1; Concourse refuses the call
+                or the log stream breaks. A failure of ktest-api (SSH, a command, the API,
                 the time) also gives a ToolError with its message."""
         if self.ci is None:
             raise ToolError("the server has no Concourse")
-        lines = at_most(self.profile.max_lines, lines, "lines")
+        if lines < 1:
+            raise ToolError("lines must be 1 or more")
         if start is not None and start < 1:
             raise ToolError("start must be 1 or more")
-        found = ask(self.ci.build_log_lines, pipeline, job, build=build_number, attempt=attempt)
+        found = ask(self.ci.build_log_lines, pipeline, job, build=build_number, attempt=attempt, max_bytes=CI_LOG_BYTES)
         if found is None:
             return {"found": False}
         kept: collections.deque[str] = collections.deque(maxlen=lines if start is None else None)
         size, number, truncated = 0, 0, False
         try:
             for number, line in enumerate(found, 1):
-                size += len(line) + 1
-                if size > self.profile.max_ci_log_bytes:
-                    truncated = True
-                    break
+                size += len(line.encode()) + 1
+                truncated = size >= CI_LOG_BYTES  # ktest-api stops after the line that reaches CI_LOG_BYTES
                 if start is not None and number < start:
                     continue
                 line = ANSI.sub("", line).replace("\r", "")
@@ -666,91 +654,8 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
   node_filesystems and node_certificates for a node. Times are Unix seconds unless a tool tells else.
 - Network: node_interfaces, node_iptables. Containers without the API: node_containers.
 - Objects: k8s_pods, k8s_get, k8s_list (a fixed list of kinds, no Secrets; env values and ConfigMap data are
-  removed). Files and sysctls: node_file (under the directories of the profile), if the server offers it.
-- CI: ci_build_log gives the log of a Concourse build, if the server has a Concourse.
-- A tool that changes the site exists only in the profile k8s-write, for example k8s_rollout_restart.
-  Use it only when the user asks for that change."""
-
-
-class K8sWriteTools:
-    """The tools that change Kubernetes objects. Each public method is a tool. The server offers them only
-    in the profile k8s-write. A write tool does one narrow change. The tools do not change objects in
-    the protected_namespaces of the profile."""
-
-    def __init__(self, api: Platform, profile: "Profile") -> None:
-        """Keep the Platform and the profile. Raises nothing."""
-        self.api = api
-        self.profile = profile
-
-    def _unprotected(self, namespace: str) -> str:
-        """Check that a write tool may change an object in the namespace.
-
-        Returns:
-            The namespace, unchanged.
-
-        Raises:
-            ToolError: the namespace is in the protected_namespaces of the profile."""
-        if namespace in self.profile.protected_namespaces:
-            raise ToolError(f"the write tools do not change objects in {namespace}")
-        return namespace
-
-    def k8s_rollout_restart(self, kind: RestartKind, name: str, namespace: str) -> dict[str, str]:
-        """Restart the pods of a Deployment, StatefulSet or DaemonSet, as `kubectl rollout restart`
-        does: the controller replaces each pod in turn. A restart has no undo. The tool does not restart
-        objects in the protected namespaces of the profile.
-
-        Returns:
-            The restarted object as kind/namespace/name.
-
-        Raises:
-            ToolError: the namespace is protected; the object does not exist; a name has a wrong form;
-                the API refuses the call. A failure of ktest-api (the API, the time) also gives a
-                ToolError with its message."""
-        ask(self.api.k8s.rollout_restart, kind, name, self._unprotected(namespace))
-        return {"restarted": f"{kind}/{namespace}/{name}"}
-
-    def k8s_scale(self, kind: ScaleTarget, name: str, namespace: str, replicas: int) -> dict[str, Any]:
-        """Set the replicas of a Deployment or a StatefulSet: 0 to the max_replicas of the profile. The
-        tool does not scale objects in the protected namespaces of the profile.
-
-        Returns:
-            The object as kind/namespace/name, and the new replicas.
-
-        Raises:
-            ToolError: the namespace is protected; replicas is not from 0 to the max_replicas of the profile; the object
-                does not exist; a name has a wrong form; the API refuses the call. A failure of ktest-api (the API, the
-                time) also gives a ToolError with its message."""
-        if kind not in ("Deployment", "StatefulSet"):
-            raise ToolError(f"k8s_scale changes a Deployment or a StatefulSet, not {kind}")
-        if not 0 <= replicas <= self.profile.max_replicas:
-            raise ToolError(f"replicas must be from 0 to {self.profile.max_replicas}")
-        ask(self.api.k8s.scale, kind, name, self._unprotected(namespace), replicas)
-        return {"scaled": f"{kind}/{namespace}/{name}", "replicas": replicas}
-
-    def k8s_cordon(self, node: str) -> dict[str, str]:
-        """Stop new pods on a node (kubectl cordon). The pods on the node stay. node is the name of the
-        Node object.
-
-        Returns:
-            The node.
-
-        Raises:
-            ToolError: the node is not in the API; the name has a wrong form; the API refuses the call.
-                A failure of ktest-api (the API, the time) also gives a ToolError with its message."""
-        ask(self.api.k8s.cordon, node)
-        return {"cordoned": node}
-
-    def k8s_uncordon(self, node: str) -> dict[str, str]:
-        """Let new pods run on a node again (kubectl uncordon). node is the name of the Node object.
-
-        Returns:
-            The node.
-
-        Raises:
-            ToolError: the node is not in the API; the name has a wrong form; the API refuses the call.
-                A failure of ktest-api (the API, the time) also gives a ToolError with its message."""
-        ask(self.api.k8s.uncordon, node)
-        return {"uncordoned": node}
+  removed). Files and sysctls: node_file (in the paths of the profile).
+- CI: ci_build_log gives the log of a Concourse build, if the server has a Concourse."""
 
 
 def tool_names(cls: type) -> list[str]:

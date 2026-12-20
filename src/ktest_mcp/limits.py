@@ -1,5 +1,5 @@
-"""The checks of the limits: a value of the agent against a limit of the profile, the rate limit of each
-tool, and the lock of each node."""
+"""The limits that ktest-mcp enforces itself: the length of a search text, the rate limit of each tool,
+and the lock of each node. ktest-api enforces the Limits of the profile."""
 
 import collections
 
@@ -7,22 +7,6 @@ import anyio
 from mcp.server.mcpserver.exceptions import ToolError
 
 TEXT_LIMIT = 200  # characters of a literal search text
-
-
-def at_most(limit: int, value: int | None, what: str) -> int:
-    """Check that a limit of the agent is from 1 to limit. None (the agent gives no value) is the limit
-    of the profile.
-
-    Returns:
-        The value, unchanged, or limit if the value is None.
-
-    Raises:
-        ToolError: the value is less than 1 or more than limit."""
-    if value is None:
-        return limit
-    if not 1 <= value <= limit:
-        raise ToolError(f"{what} must be from 1 to {limit}")
-    return value
 
 
 class RateLimit:
@@ -48,7 +32,7 @@ class RateLimit:
 
 class NodeLocks:
     """One lock for each node: a node tool runs alone on its node. The caller gives one key for each
-    node: its name."""
+    node: its name. The caller asks only for a node of the site: thus the count of locks stays small."""
 
     def __init__(self) -> None:
         """Start with no locks. Raises nothing."""

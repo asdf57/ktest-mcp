@@ -20,7 +20,7 @@ class CommandTest(unittest.TestCase):
         self.assertIn("usage: ktest-mcp [-h] --inventory INVENTORY", done.stdout)
         self.assertIn("--kubeconfig KUBECONFIG", done.stdout)
         self.assertIn("It uses the public API of", done.stdout)
-        self.assertIn("--profile {read,k8s-write}", done.stdout)
+        self.assertIn("--profile {read}", done.stdout)
         self.assertNotIn("--allow-write", done.stdout)
 
     def test_an_unknown_profile_stops_the_start(self) -> None:

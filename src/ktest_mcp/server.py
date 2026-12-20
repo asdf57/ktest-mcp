@@ -1,19 +1,20 @@
 """An MCP server that gives an agent tools on a site. It uses the public API of ktest-api.
 
-    ktest-mcp --inventory hosts.yaml [--profile read|k8s-write] [--http HOST:PORT]
+    ktest-mcp --inventory hosts.yaml [--profile read] [--http HOST:PORT]
 
 The server talks MCP over stdio, or with --http over the streamable HTTP transport (path /mcp). Over
 HTTP, --token-file gives a bearer token that each request must send. A host that is not loopback needs
 the token. The server refuses a request whose Host or Origin header names a host that is not the bind
 host, a localhost form, or an --allowed-host: a web page in a browser cannot call it (DNS rebinding).
 
-The server offers the tools of one profile (profiles.py). In the profile "read" (the default), its
-Kubernetes client is read-only (the read_only setting of the profile). The server is the limit. Give
-the agent only these tools: no shell, no file tools, no web. Each call of a tool goes to stderr: the
-tool, the arguments, the profile and the size of the answer.
+The server offers the tools of one profile (profiles.py). The Limits of the profile go to the Platform
+of ktest-api: in the profile "read" (the default), the Kubernetes client is read-only. The server is the
+limit. Give the agent only these tools: no shell, no file tools, no web. Each call of a tool goes to
+stderr: the tool, the arguments, the profile and the size of the answer.
 """
 
 import argparse
+import inspect
 import json
 import logging
 import os
@@ -22,6 +23,7 @@ from typing import Any, override
 
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, ToolAnnotations
 
 from ktest_api import Platform, concourse
@@ -29,28 +31,28 @@ from ktest_api import Platform, concourse
 from .http import http_address, http_app, loopback, read_token
 from .limits import NodeLocks, RateLimit
 from .profiles import PROFILES, Profile
-from .tools import INSTRUCTIONS, K8sWriteTools, ReadTools, tool_names
+from .tools import INSTRUCTIONS, ReadTools, tool_names
 
 log = logging.getLogger("ktest_mcp")
 
 READ_HINT = ToolAnnotations(read_only_hint=True)
 
-WRITE_HINT = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False)
-
 # The hint and the name of each tool class.
-HINTS: dict[type, ToolAnnotations] = {ReadTools: READ_HINT, K8sWriteTools: WRITE_HINT}
+HINTS: dict[type, ToolAnnotations] = {ReadTools: READ_HINT}
 
-CATEGORIES: dict[type, str] = {ReadTools: "read", K8sWriteTools: "k8s-write"}
+CATEGORIES: dict[type, str] = {ReadTools: "read"}
 
-AUDIT_LIMIT = 200  # characters of the arguments in the log line of a call
+AUDIT_VALUE = 60  # characters of each argument value in the log line of a call
 
 
 class AuditedServer(MCPServer):
-    """An MCPServer that writes one log line for each call of a tool: the tool, the arguments (at most
-    200 characters, as JSON), the profile, the outcome and the characters of the answer. With a
-    RateLimit, it refuses a call over the limit. A node tool (node_*) runs alone on its node: the calls
-    for one node wait for each other, so heavy reads do not pile up. The lock is the lock of the node
-    that the Platform finds: a name and an address of one node share one lock."""
+    """An MCPServer that writes one log line for each call of a tool: the tool, the arguments (each value
+    at most AUDIT_VALUE characters, as JSON), the profile, the outcome and the characters of the answer.
+    It refuses an argument that the tool does not have, before the call: thus a long argument cannot push
+    the other arguments out of the line. With a RateLimit, it refuses a call over the limit. A node tool
+    (node_*) runs alone on its node: the calls for one node wait for each other, so heavy reads do not
+    pile up. The lock is the lock of the node that the Platform finds: a name and an address of one node
+    share one lock. A name that is not a node gets no lock: the tool refuses it."""
 
     def __init__(self, profile: str, api: Platform, rate_limit: RateLimit | None = None) -> None:
         """Make the server for the profile and the Platform. It has no tools yet. Raises nothing."""
@@ -59,6 +61,13 @@ class AuditedServer(MCPServer):
         self.api = api
         self.rate_limit = rate_limit
         self.node_locks = NodeLocks()
+        self.params: dict[str, set[str]] = {}  # the parameter names of each tool
+
+    def add_tool_of(self, fn: Any, hint: ToolAnnotations) -> None:
+        """Add a tool, and keep the names of its parameters for call_tool. Returns nothing. Raises
+        nothing."""
+        self.params[fn.__name__] = set(inspect.signature(fn).parameters)
+        self.add_tool(fn, annotations=hint)
 
     @override
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None) -> Any:
@@ -68,37 +77,47 @@ class AuditedServer(MCPServer):
             The result of MCPServer.call_tool.
 
         Raises:
-            ToolError: as MCPServer.call_tool, or the call is over the rate limit. The log line tells
-                "error" then."""
+            ToolError: as MCPServer.call_tool; the call has an argument that the tool does not have; or the
+                call is over the rate limit. The log line tells "error" then."""
         outcome, size = "error", 0
+        known = self.params.get(name, set())
+        unknown = [k for k in arguments if k not in known]
         try:
+            if unknown:
+                raise ToolError(f"{name}: {len(unknown)} arguments that the tool does not have")
             if self.rate_limit is not None:
                 self.rate_limit.count(name, time.monotonic())
             node = arguments.get("node")
-            if name.startswith("node_") and isinstance(node, str):
-                async with self.node_locks.lock(node_key(self.api, node)):
+            found = self.api.node(node) if name.startswith("node_") and isinstance(node, str) else None
+            if found is not None:
+                async with self.node_locks.lock(found.name):
                     result = await super().call_tool(name, arguments, context)
             else:
                 result = await super().call_tool(name, arguments, context)
             outcome, size = "ok", answer_size(result)
             return result
         finally:
-            args = json.dumps(arguments, default=str)[:AUDIT_LIMIT]
-            log.info("call %s %s profile=%s %s size=%d", name, args, self.profile, outcome, size)
+            args = audit_args(arguments, known)
+            log.info(
+                "call %.60s %s unknown=%d profile=%s %s size=%d", name, args, len(unknown), self.profile, outcome, size
+            )
 
 
-def node_key(api: Platform, node: str) -> str:
-    """The key of the lock of a node: the name of the node that the Platform finds by its name or its
-    address.
+def audit_args(arguments: dict[str, Any], known: set[str]) -> str:
+    """Write the arguments of a call for the log line: each known argument, each value cut to
+    AUDIT_VALUE characters (a value that is not a str as JSON first).
 
     Returns:
-        The name of the node. The value itself if the Platform has no such node: the tool then refuses
-        the call.
+        The arguments as a JSON object.
 
     Raises:
         Nothing."""
-    found = api.node(node)
-    return found.name if found is not None else node
+    cut = {
+        k: (v if isinstance(v, str) else json.dumps(v, default=str))[:AUDIT_VALUE]
+        for k, v in arguments.items()
+        if k in known
+    }
+    return json.dumps(cut)
 
 
 def answer_size(result: Any) -> int:
@@ -123,17 +142,14 @@ def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | 
 
     Raises:
         Nothing."""
-    objects: dict[type, object] = {
-        ReadTools: ReadTools(api, profile, ci),
-        K8sWriteTools: K8sWriteTools(api, profile),
-    }
+    objects: dict[type, object] = {ReadTools: ReadTools(api, profile, ci)}
     skip = set() if ci is not None else {"ci_build_log"}
     server = AuditedServer(name, api, RateLimit(profile.rate_limit) if profile.rate_limit else None)
     counts = []
     for cls in profile.tools:
         names = [n for n in tool_names(cls) if n not in skip]
         for tool in names:
-            server.add_tool(getattr(objects[cls], tool), annotations=HINTS[cls])
+            server.add_tool_of(getattr(objects[cls], tool), HINTS[cls])
         counts.append(f"{len(names)} {CATEGORIES[cls]}")
     total = sum(int(c.split()[0]) for c in counts)
     log.info("profile %s: %d tools (%s)", name, total, ", ".join(counts))
@@ -156,9 +172,8 @@ def ssh_options(known_hosts: str | None) -> list[str]:
 
 
 def open_platform(a: argparse.Namespace, profile: Profile) -> Platform:
-    """Open the Platform of the site from the options. The read_only setting of the profile goes to the
-    Platform: a read-only Kubernetes client refuses each change. With --known-hosts, SSH checks the host
-    keys.
+    """Open the Platform of the site from the options. The Limits of the profile go to the Platform:
+    ktest-api enforces them. With --known-hosts, SSH checks the host keys.
 
     Returns:
         The Platform.
@@ -167,6 +182,7 @@ def open_platform(a: argparse.Namespace, profile: Profile) -> Platform:
         NotFound: the kubeconfig or the inventory does not exist.
         KubeError: the kubeconfig is not valid.
         AnsibleError: the inventory is not valid.
+        Refused: the Limits of the profile do not have the kind Node.
         Unreachable: the cluster does not answer.
         WaitTimeout: the cluster does not answer in time."""
     return Platform(
@@ -177,7 +193,7 @@ def open_platform(a: argparse.Namespace, profile: Profile) -> Platform:
         user=a.user,
         ssh_options=ssh_options(a.known_hosts),
         share_connections=True,
-        read_only=profile.read_only,
+        limits=profile.limits,
     )
 
 
@@ -210,8 +226,8 @@ def main() -> None:
         "--profile",
         choices=list(PROFILES),
         default="read",
-        help="the tools of the server (default: read). read: only reads, with a read-only Kubernetes client. "
-        "k8s-write: also " + ", ".join(tool_names(K8sWriteTools)),
+        help="the tools and the limits of the server (default: read). read: only reads, with a read-only "
+        "Kubernetes client",
     )
     parser.add_argument(
         "--http",

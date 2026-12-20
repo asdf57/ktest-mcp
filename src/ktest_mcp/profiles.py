@@ -2,116 +2,78 @@
 how much. The server selects one profile at start (--profile). The profile stays the same while the
 server runs. To add or change a profile, edit PROFILES in this file.
 
-Each entry of PROFILES gives each field. The dataclass has no defaults.
+A profile has two parts:
+- limits: a ktest_api.Limits. ktest-api enforces it: the Kubernetes requests, the file reads, the sizes
+  and the times. The permissions of the SSH user are a second limit of the file reads.
+- tools and rate_limit: ktest-mcp enforces them. tools decides which methods of ktest-api an agent can
+  reach. No tool reaches node.run(): ktest-api cannot judge an arbitrary command.
 
-The exclude_files are globs (fnmatch: "*" also matches "/"). node_file checks them against the
-normalized path that the agent gives, in lower case, before it reads. The permissions of the SSH user
-are the other limit: a root SSH user can read each file that exclude_files does not name.
+Each entry of PROFILES gives each field of Profile and of Limits. The dataclass Profile has no defaults.
 """
 
 import dataclasses
 from typing import get_args
 
+from ktest_api import Limits
+
 from .redact import ReadKind
-from .tools import K8sWriteTools, ReadTools
+from .tools import ReadTools
 
 
 @dataclasses.dataclass(frozen=True)
 class Profile:
-    """The settings of a server that decide what an agent may touch, and how much. A tool call without a
-    limit argument (max_items, max_entries, tail, lines) gets the max_ setting of the profile."""
+    """The settings of a server that decide what an agent may touch, and how much."""
 
     tools: tuple[type, ...]  # the tool classes
-    read_only: bool  # the Kubernetes client of the server refuses each change
-    file_dirs: tuple[str, ...]  # node_file reads only under these directories (each ends with "/")
-    exclude_files: tuple[str, ...]  # the globs of the files that node_file refuses
-    read_kinds: tuple[ReadKind, ...]  # the kinds that k8s_get and k8s_list read
-    protected_namespaces: tuple[str, ...]  # the write tools change no object in these namespaces
-    max_replicas: int  # the most replicas that k8s_scale sets
-    max_entries: int  # the most journal entries that an agent can ask for
-    max_lines: int  # the most log lines that an agent can ask for
-    max_items: int  # the most items (objects, rules) that an agent can ask for
-    max_pod_log_bytes: int  # k8s_logs: the API sends at most this many bytes of a pod log
-    max_ci_log_bytes: int  # ci_build_log stops reading a build log after this many bytes
-    max_file_bytes: int  # node_file: the most bytes of a file in one answer
+    limits: Limits  # the guards that ktest-api enforces
     rate_limit: int | None  # the most calls of each tool in each minute; None: no limit
 
+
+# node_file reads only a path that matches one of these patterns (fnmatch: "*" also matches "/"). ktest-api
+# checks the path and its real path (realpath): a symlink must also lead to a path that matches. Thus
+# /sys/class/net/<if>/device/config (a symlink to a PCI device under /sys/devices/pci*) is refused. The
+# list is narrow: some reads under /proc and /sys have side effects (an automount, a new device), and
+# some files hold keys (/proc/sys/net/ipv4/tcp_fastopen_key).
+ALLOWED_FILE_PATHS = (
+    "/etc/os-release",
+    "/usr/lib/os-release",  # the real path of /etc/os-release on Debian
+    "/etc/hosts",
+    "/etc/resolv.conf",
+    "/etc/cni/net.d/*.conflist",
+    "/etc/cni/net.d/*.conf",
+    "/etc/containerd/config.toml",
+    "/etc/systemd/system/*.service",
+    "/var/log/*",
+    "/proc/meminfo",
+    "/proc/loadavg",
+    "/proc/cpuinfo",
+    "/proc/pressure/*",  # node_resources
+    "/proc/sys/net/ipv4/ip_*",
+    "/proc/sys/net/ipv4/conf/*",
+    "/proc/sys/net/ipv6/conf/*",
+    "/proc/sys/net/core/*",
+    "/proc/sys/net/netfilter/*",
+    "/proc/sys/net/bridge/*",
+    "/sys/class/net/*",
+    "/sys/devices/virtual/net/*",  # the real path of a virtual interface (veth, bridge, vxlan)
+    "/sys/devices/system/cpu/online",  # node_resources
+    "/sys/fs/cgroup/*",
+)
 
 PROFILES: dict[str, Profile] = {
     # Only reads.
     "read": Profile(
         tools=(ReadTools,),
-        read_only=True,
-        file_dirs=("/etc/", "/proc/", "/sys/", "/var/log/"),
-        exclude_files=(
-            "/etc/shadow*",
-            "/etc/gshadow*",
-            "/etc/sudoers*",
-            "/etc/ssh/*key*",
-            "/etc/kubernetes/*.conf",
-            "/proc/kcore",
-            "/proc/*/environ",
-            "/proc/*/mem",
-            "/proc/*/root*",
-            "/proc/*/cwd*",
-            "/proc/*/fd/*",
-            "/proc/*/map_files/*",
-            "*.key",
-            "*.p12",
-            "*.pfx",
-            "*.jks",
-            "*secret*",
-            "*token*",
-            "*password*",
-            "*credential*",
+        limits=Limits(
+            read_only=True,
+            kinds=frozenset(get_args(ReadKind)),  # each kind of ReadKind: no Secret
+            allowed_file_paths=ALLOWED_FILE_PATHS,
+            max_file_bytes=65536,
+            max_items=500,
+            max_entries=1000,
+            max_log_bytes=1 << 20,
+            max_seconds=30,
         ),
-        read_kinds=get_args(ReadKind),  # each kind of ReadKind
-        protected_namespaces=("kube-system", "kube-public", "kube-node-lease"),
-        max_replicas=10,
-        max_entries=1000,
-        max_lines=2000,
-        max_items=500,
-        max_pod_log_bytes=1 << 20,
-        max_ci_log_bytes=200_000_000,
-        max_file_bytes=65536,
-        rate_limit=None,
-    ),
-    # The reads, and the Kubernetes write tools.
-    "k8s-write": Profile(
-        tools=(ReadTools, K8sWriteTools),
-        read_only=False,
-        file_dirs=("/etc/", "/proc/", "/sys/", "/var/log/"),
-        exclude_files=(
-            "/etc/shadow*",
-            "/etc/gshadow*",
-            "/etc/sudoers*",
-            "/etc/ssh/*key*",
-            "/etc/kubernetes/*.conf",
-            "/proc/kcore",
-            "/proc/*/environ",
-            "/proc/*/mem",
-            "/proc/*/root*",
-            "/proc/*/cwd*",
-            "/proc/*/fd/*",
-            "/proc/*/map_files/*",
-            "*.key",
-            "*.p12",
-            "*.pfx",
-            "*.jks",
-            "*secret*",
-            "*token*",
-            "*password*",
-            "*credential*",
-        ),
-        read_kinds=get_args(ReadKind),  # each kind of ReadKind
-        protected_namespaces=("kube-system", "kube-public", "kube-node-lease"),
-        max_replicas=10,
-        max_entries=1000,
-        max_lines=2000,
-        max_items=500,
-        max_pod_log_bytes=1 << 20,
-        max_ci_log_bytes=200_000_000,
-        max_file_bytes=65536,
         rate_limit=None,
     ),
 }

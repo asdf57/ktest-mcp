@@ -3,8 +3,9 @@ The Platform of the test is a real ktest_api.Platform: it reaches the fakes thro
 settings (the kubeconfig, the inventory) and the ssh program on PATH.
 
 The fake ssh runs nothing. It records the remote command, and gives an empty output with exit code 0.
-It answers some reads: `head -c N -- <path>` (the text of the file, a refusal or a missing file), two
-/proc files, the clock (date and /proc/uptime), and openssl (no certificate)."""
+It answers some reads: `realpath -e -- <path>` (the path, a missing file, or a symlink to a PCI
+device), `timeout ... head -c N -- <path>` (the text of the file, a refusal, a missing file, or a FIFO
+that blocks), two /proc files, the clock (date and /proc/uptime), and openssl (no certificate)."""
 
 import http.server
 import json
@@ -20,6 +21,7 @@ from typing import Any, override
 from unittest import mock
 
 import ktest_api
+from ktest_mcp.profiles import PROFILES
 
 # The Kubernetes node of the fake cluster. It matches the inventory host w1 by its address.
 NODE = {"metadata": {"name": "w1"}, "status": {"addresses": [{"type": "InternalIP", "address": "10.0.0.1"}]}}
@@ -64,9 +66,18 @@ with open(os.environ["FAKE_SSH_LOG"] + ".argv", "a", encoding="utf-8") as log:
 words = shlex.split(remote)
 if words[:3] == ["sudo", "-n", "--"]:
     words = words[3:]
+if words[:1] == ["timeout"]:
+    words = words[4:]  # timeout -k 2 <seconds> <command>
 CAT = {"/proc/meminfo": "MemTotal:  2048 kB\\n", "/proc/loadavg": "0.1 0.2 0.3 1/2 3\\n"}
-if words[:2] == ["cat", "--"] and words[2] in CAT:
-    print(CAT[words[2]], end="")
+LINKS = {"/sys/class/net/eth0/device/config": "/sys/devices/pci0000:00/0000:00:1f.6/config"}
+if words[:3] == ["realpath", "-e", "--"]:
+    path = words[3]
+    if path == "/var/log/missing":
+        print(f"realpath: {path}: No such file or directory", file=sys.stderr)
+        sys.exit(1)
+    print(LINKS.get(path, path))
+elif words[:2] == ["head", "-c"] and words[-1] in CAT:
+    print(CAT[words[-1]], end="")
 elif words[:2] == ["openssl", "x509"]:
     print(f"Could not open file or uri for loading certificate from {words[-1]}: No such file", file=sys.stderr)
     sys.exit(1)
@@ -81,9 +92,11 @@ elif words[:2] == ["head", "-c"]:
     elif path == "/var/log/root-only":
         print(f"head: cannot open '{path}' for reading: Permission denied", file=sys.stderr)
         sys.exit(1)
-    elif path == "/etc/missing":
+    elif path == "/var/log/missing":
         print(f"head: cannot open '{path}' for reading: No such file or directory", file=sys.stderr)
         sys.exit(1)
+    elif path == "/var/log/fifo":
+        sys.exit(124)  # timeout ends the read of a FIFO
     else:
         print(f"the text of {path}", end="")
 """
@@ -148,8 +161,9 @@ def command_of(remote: str) -> str | list[str]:
 
 
 class SiteTestCase(unittest.TestCase):
-    """self.t is a Platform of the fake site, with the node w1. self.commands() gives the commands that
-    reached ssh. self.api_calls() gives the method and the path of each call to the API server."""
+    """self.t is a Platform of the fake site, with the node w1 and the limits of the profile read.
+    self.commands() gives the commands that reached ssh. self.api_calls() gives the method and the path
+    of each call to the API server."""
 
     @override
     def setUp(self) -> None:
@@ -185,7 +199,11 @@ class SiteTestCase(unittest.TestCase):
         env = {"PATH": f"{root / 'bin'}:{os.environ.get('PATH', '')}", "FAKE_SSH_LOG": str(self.log)}
         self.enterContext(mock.patch.dict(os.environ, env))
         self.t = self.enterContext(
-            ktest_api.Platform(inventory=str(root / "inventory.yaml"), kubeconfig=str(root / "kubeconfig"))
+            ktest_api.Platform(
+                inventory=str(root / "inventory.yaml"),
+                kubeconfig=str(root / "kubeconfig"),
+                limits=PROFILES["read"].limits,
+            )
         )
         self.api.calls.clear()  # the start of the Platform reads the nodes: this is not a call of a test
 

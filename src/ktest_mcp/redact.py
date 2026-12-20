@@ -75,7 +75,8 @@ def api_version(kind: str) -> str:
 
 def redact(obj: dict[str, Any]) -> dict[str, Any]:
     """Remove the values that can hold a secret from a Kubernetes object: the value of each env
-    variable (also in pod templates), the data of a ConfigMap (the keys stay), and the annotation
+    variable and of each httpHeaders entry of a probe (also in pod templates), the data of a ConfigMap
+    and the parameters of a StorageClass (the keys stay), and the annotation
     kubectl.kubernetes.io/last-applied-configuration.
 
     Returns:
@@ -84,28 +85,35 @@ def redact(obj: dict[str, Any]) -> dict[str, Any]:
     Raises:
         Nothing."""
     found = copy.deepcopy(obj)
-    remove_env_values(found)
+    remove_values(found)
     annotations = (found.get("metadata") or {}).get("annotations")
     if isinstance(annotations, dict):
         annotations.pop(LAST_APPLIED, None)
-    if found.get("kind") == "ConfigMap":
-        for key in ("data", "binaryData"):
-            if isinstance(found.get(key), dict):
-                found[key] = {"keys": sorted(found[key])}
+    for key in KEYS_ONLY.get(str(found.get("kind")), ()):
+        if isinstance(found.get(key), dict):
+            found[key] = {"keys": sorted(found[key])}
     return found
 
 
-def remove_env_values(value: Any) -> None:
-    """Replace the value of each env variable in value with REMOVED: each "value" in a list under the
-    key "env". It changes value in place. Returns nothing. Raises nothing."""
+# The fields of a kind whose values can hold a secret: only their keys stay.
+KEYS_ONLY = {"ConfigMap": ("data", "binaryData"), "StorageClass": ("parameters",)}
+
+# The lists whose entries have a "value" that can hold a secret: env variables, and the HTTP headers of
+# a probe (for example an Authorization header).
+VALUE_LISTS = ("env", "httpHeaders")
+
+
+def remove_values(value: Any) -> None:
+    """Replace each "value" in a list under a key of VALUE_LISTS with REMOVED. It changes value in place.
+    Returns nothing. Raises nothing."""
     if isinstance(value, dict):
         for key, item in value.items():
-            if key == "env" and isinstance(item, list):
+            if key in VALUE_LISTS and isinstance(item, list):
                 for var in item:
                     if isinstance(var, dict) and "value" in var:
                         var["value"] = REMOVED
             else:
-                remove_env_values(item)
+                remove_values(item)
     elif isinstance(value, list):
         for item in value:
-            remove_env_values(item)
+            remove_values(item)

@@ -14,25 +14,22 @@ from _fake import SiteTestCase
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ktest_api import Error, Event, Journal, JSONError, K8sNode, ReadOnlyError
-from ktest_mcp.files import file_refusal
-from ktest_mcp.limits import RateLimit
+from ktest_api import Error, Event, FileContent, Journal, JSONError, K8sNode, Limits, Refused
+from ktest_mcp.limits import NodeLocks, RateLimit
 from ktest_mcp import profiles
 from ktest_mcp.profiles import PROFILES, Profile
 from ktest_mcp.redact import REMOVED, api_version, redact
-from ktest_mcp.server import build, open_platform
-from ktest_mcp.tools import CERTIFICATES, K8sWriteTools, ReadTools, ask, event_row, node_row, tool_names
+from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
+from ktest_mcp.tools import CERTIFICATES, CI_LOG_BYTES, ReadTools, ask, event_row, node_row, tool_names
 
 READ_NAMES = set(tool_names(ReadTools))
-WRITE_NAMES = set(tool_names(K8sWriteTools))
 READ = PROFILES["read"]
-WRITE = PROFILES["k8s-write"]
 
 # The arguments of each tool for the exact commands. HostileInputTest changes one argument at a time.
 BASE_ARGS: dict[str, dict[str, Any]] = {
     "nodes": {},
     "node_journal": {"node": "w1"},
-    "node_file": {"node": "w1", "path": "/etc/hostname"},
+    "node_file": {"node": "w1", "path": "/etc/hosts"},
     "node_processes": {"node": "w1"},
     "node_packages": {"node": "w1"},
     "node_kernel_problems": {"node": "w1"},
@@ -51,16 +48,13 @@ BASE_ARGS: dict[str, dict[str, Any]] = {
     "k8s_nodes": {},
     "k8s_pods": {},
     "ci_build_log": {"pipeline": "p", "job": "j", "build_number": 1},
-    "k8s_rollout_restart": {"kind": "Deployment", "name": "web", "namespace": "shop"},
-    "k8s_scale": {"kind": "Deployment", "name": "web", "namespace": "shop", "replicas": 2},
-    "k8s_cordon": {"node": "w1"},
-    "k8s_uncordon": {"node": "w1"},
 }
 
 SUDO = ["sudo", "-n", "--"]
 JOURNAL = ["journalctl", "-o", "json", "--no-pager", "--output-fields=MESSAGE,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER"]
 CLOCK = [["date", "+%s.%N"], ["cat", "/proc/uptime"]]
 PS = ["ps", "-eo", "pid=,ppid=,etimes=,stat=,comm:15=,args="]
+READ_FILE = ["timeout", "-k", "2", "10.000", "head", "-c", "65537", "--"]
 KERNEL_PROBLEMS = (
     "blocked for more than|hung_task|Out of memory|oom-kill|Killed process|Oops|BUG:|soft lockup|hard LOCKUP|"
     "Call Trace|segfault|I/O error|EXT4-fs error|XFS.*error|nf_conntrack: table full|NETDEV WATCHDOG"
@@ -75,15 +69,17 @@ UNIT_FIELDS = (
 COMMANDS: dict[str, list[list[str]]] = {
     "nodes": [],
     "node_journal": [SUDO + JOURNAL + ["-b", "0", "-n", "1000"]],
-    "node_file": [["head", "-c", "65537", "--", "/etc/hostname"]],
+    "node_file": [["realpath", "-e", "--", "/etc/hosts"], READ_FILE + ["/etc/hosts"]],
     "node_processes": [PS],
     "node_packages": [
         ["dpkg-query", "-W", "-f", "${Package}\\t${Version}\\t${Architecture}\\t${db:Status-Abbrev}\\n", "--", "*"]
     ],
-    "node_kernel_problems": [SUDO + JOURNAL + ["-b", "0", "-k", "--case-sensitive=true", "-g", KERNEL_PROBLEMS]],
+    "node_kernel_problems": [
+        SUDO + JOURNAL + ["-b", "0", "-k", "--case-sensitive=true", "-g", KERNEL_PROBLEMS, "-n", "1000"]
+    ],
     "node_journal_boots": [SUDO + ["env", "TZ=UTC", "journalctl", "--list-boots", "--no-pager"]],
     "node_resources": [
-        SUDO + ["cat", "--", f]
+        cmd
         for f in (
             "/proc/meminfo",
             "/proc/loadavg",
@@ -92,6 +88,7 @@ COMMANDS: dict[str, list[list[str]]] = {
             "/proc/pressure/memory",
             "/proc/pressure/io",
         )
+        for cmd in (["realpath", "-e", "--", f], READ_FILE + [f])
     ],
     "node_filesystems": [["df", "-B1", "--output=source,fstype,size,used,avail,itotal,iused,target"]],
     "node_certificates": [
@@ -113,14 +110,14 @@ COMMANDS: dict[str, list[list[str]]] = {
     "ci_build_log": [],
 }
 # The exact API calls of each tool with BASE_ARGS, without the discovery of the kinds. A call without a
-# limit gets the limit of the profile.
+# limit gets the limit of the profile from ktest-api.
 API_CALLS: dict[str, list[tuple[str, str]]] = {
     "k8s_get": [("GET", "/api/v1/namespaces/ns/configmaps/cm")],
-    "k8s_list": [("GET", "/api/v1/namespaces/ns/pods?limit=501")],
+    "k8s_list": [("GET", "/api/v1/namespaces/ns/pods?limit=500")],
     "k8s_logs": [("GET", "/api/v1/namespaces/ns/pods/p/log?tailLines=2000&limitBytes=1048576")],
-    "k8s_events": [("GET", "/api/v1/events?limit=501")],
-    "k8s_nodes": [("GET", "/api/v1/nodes?limit=501")],
-    "k8s_pods": [("GET", "/api/v1/pods?limit=501")],
+    "k8s_events": [("GET", "/api/v1/events?limit=500")],
+    "k8s_nodes": [("GET", "/api/v1/nodes?limit=500")],
+    "k8s_pods": [("GET", "/api/v1/pods?limit=500")],
 }
 
 # Values that do harm if a shell runs them, if a program takes them as an option, or if a check of
@@ -135,7 +132,19 @@ HOSTILE = [
     "'",
     "x\u202ey",  # right-to-left override
     "x\u200by",  # zero-width space
+    "%2F",
+    "a%2Fexec",
+    "?",
+    "x?watch=true",
+    "#",
+    ",",
+    "w1,metadata.name=x",
+    "-x",
+    "--x",
 ]
+
+# The subresources that run a command or open a connection: no read tool may reach them.
+STREAMS = ("exec", "attach", "portforward", "proxy")
 
 
 def fail() -> None:
@@ -187,10 +196,10 @@ def discovery(path: str) -> bool:
 
 
 class ProfileTest(unittest.TestCase):
-    def test_each_tool_is_in_one_class(self) -> None:
-        self.assertEqual(READ_NAMES & WRITE_NAMES, set())
-        self.assertEqual(WRITE_NAMES, {"k8s_rollout_restart", "k8s_scale", "k8s_cordon", "k8s_uncordon"})
-        self.assertEqual(set(BASE_ARGS), READ_NAMES | WRITE_NAMES)
+    def test_the_tools(self) -> None:
+        self.assertEqual(set(BASE_ARGS), READ_NAMES)
+        self.assertEqual(set(PROFILES), {"read"})
+        self.assertEqual(READ.tools, (ReadTools,))
 
     def test_the_profile_read_offers_only_the_read_tools(self) -> None:
         with self.assertLogs("ktest_mcp") as logs:
@@ -199,162 +208,152 @@ class ProfileTest(unittest.TestCase):
         self.assertTrue(all(t.annotations and t.annotations.read_only_hint is True for t in tools.values()))
         self.assertIn(f"profile read: {len(READ_NAMES)} tools ({len(READ_NAMES)} read)", logs.output[-1])
 
-    def test_the_profile_k8s_write_offers_both(self) -> None:
-        with self.assertLogs("ktest_mcp") as logs:
-            tools = listed(build("k8s-write", PROFILES["k8s-write"], no_nodes(), ci=mock.Mock()))
-        self.assertEqual(set(tools), READ_NAMES | WRITE_NAMES)
-        for name in WRITE_NAMES:
-            hint = tools[name].annotations
-            self.assertTrue(hint and hint.read_only_hint is False and hint.destructive_hint is True, name)
-        for name in READ_NAMES:
-            hint = tools[name].annotations
-            self.assertTrue(hint and hint.read_only_hint is True, name)
-        total = len(READ_NAMES) + len(WRITE_NAMES)
-        self.assertIn(f"profile k8s-write: {total} tools ({len(READ_NAMES)} read, 4 k8s-write)", logs.output[-1])
-
     def test_no_ci_tool_without_a_concourse(self) -> None:
         with self.assertLogs("ktest_mcp"):
             tools = listed(build("read", PROFILES["read"], no_nodes()))
         self.assertEqual(set(tools), READ_NAMES - {"ci_build_log"})
 
-    def test_the_exclude_files_of_each_profile(self) -> None:
-        self.assertEqual(set(PROFILES), {"read", "k8s-write"})
-        for profile in PROFILES.values():
-            for glob in (
-                "/etc/shadow*",
-                "/etc/sudoers*",
-                "/etc/ssh/*key*",
-                "/etc/kubernetes/*.conf",
-                "*.key",
-                "*token*",
-            ):
-                self.assertIn(glob, profile.exclude_files)
-        self.assertEqual(PROFILES["read"].exclude_files, PROFILES["k8s-write"].exclude_files)
-        self.assertEqual(len(PROFILES["read"].exclude_files), 20)
-        self.assertEqual(PROFILES["read"].tools, (ReadTools,))
-        self.assertEqual(PROFILES["k8s-write"].tools, (ReadTools, K8sWriteTools))
+    def test_the_limits_of_the_profile_read(self) -> None:
+        limits = READ.limits
+        self.assertTrue(limits.read_only)
+        self.assertNotIn("Secret", limits.kinds or ())
+        self.assertIn("Node", limits.kinds or ())  # the Platform lists the nodes at its start
+        self.assertEqual(
+            (limits.max_file_bytes, limits.max_items, limits.max_entries, limits.max_log_bytes, limits.max_seconds),
+            (65536, 500, 1000, 1 << 20, 30),
+        )
+        self.assertIn("/var/log/*", limits.allowed_file_paths or ())
 
     def test_each_profile_gives_each_field(self) -> None:
-        fields = dataclasses.fields(Profile)
-        self.assertTrue(all(f.default is dataclasses.MISSING for f in fields))
+        self.assertTrue(all(f.default is dataclasses.MISSING for f in dataclasses.fields(Profile)))
         source = inspect.getsource(profiles)
         for name in PROFILES:
             entry = source.split(f'"{name}": Profile(', 1)[1].split("\n    ),", 1)[0]
-            for f in fields:
+            for f in dataclasses.fields(Profile):
                 self.assertIn(f"\n        {f.name}=", entry, (name, f.name))
-
-    def test_a_stricter_profile_changes_the_tools(self) -> None:
-        strict = dataclasses.replace(
-            WRITE,
-            read_kinds=("Pod",),
-            protected_namespaces=(*WRITE.protected_namespaces, "shop"),
-            max_items=5,
-            max_replicas=2,
-            file_dirs=("/etc/",),
-        )
-        api = no_nodes()
-        read, write = ReadTools(api, strict), K8sWriteTools(api, strict)
-        with self.assertRaisesRegex(ToolError, "the profile does not read the kind ConfigMap; the kinds: Pod"):
-            read.k8s_get("ConfigMap", "cm", "ns")
-        with self.assertRaisesRegex(ToolError, "max_items must be from 1 to 5"):
-            read.k8s_pods(max_items=6)
-        with self.assertRaisesRegex(ToolError, "node_file reads only under /etc/"):
-            read.node_file("w1", "/var/log/syslog")
-        with self.assertRaisesRegex(ToolError, "the write tools do not change objects in shop"):
-            write.k8s_rollout_restart("Deployment", "web", "shop")
-        with self.assertRaisesRegex(ToolError, "replicas must be from 0 to 2"):
-            write.k8s_scale("Deployment", "web", "other", 3)
-        self.assertEqual(api.k8s.mock_calls, [])
-        self.assertEqual(api.node.mock_calls, [])
-
-    def test_node_file_reads_the_exclude_files_of_its_profile(self) -> None:
-        api = mock.Mock()
-        tools = ReadTools(api, dataclasses.replace(READ, exclude_files=("/etc/app/*",)))
-        with self.assertRaisesRegex(ToolError, "the profile of the server excludes the file"):
-            tools.node_file("w1", "/etc/app/conf")
-        api.node.assert_not_called()
+            for f in dataclasses.fields(Limits):
+                self.assertIn(f"\n            {f.name}=", entry, (name, f.name))
 
 
 class ReadOnlyWiredTest(SiteTestCase):
-    """In the profile read, the Kubernetes client of the server is read-only."""
+    """The Limits of the profile reach the Platform of the server."""
 
-    def options(self, profile: str, known_hosts: str | None = None) -> mock.Mock:
+    def options(self, known_hosts: str | None = None) -> mock.Mock:
         return mock.Mock(
             inventory=self.inventory,
             kubeconfig=self.kubeconfig,
             ssh_key=None,
             context=None,
             user=None,
-            profile=profile,
+            profile="read",
             known_hosts=known_hosts,
         )
+
+    def node_commands(self) -> list[list[str]]:
+        """The remote commands, without the start of the SSH master (share_connections)."""
+        return [argv for argv in self.remote_argv() if argv != ["u@10.0.0.1"]]
 
     def test_known_hosts_makes_ssh_check_the_host_keys(self) -> None:
         for known_hosts, expected in (
             (None, "StrictHostKeyChecking=no"),
             ("/k/known_hosts", "StrictHostKeyChecking=yes"),
         ):
-            with self.subTest(known_hosts=known_hosts), open_platform(self.options("read", known_hosts), READ) as api:
-                ReadTools(api, READ).node_file("w1", "/etc/hostname")
+            with self.subTest(known_hosts=known_hosts), open_platform(self.options(known_hosts), READ) as api:
+                ReadTools(api, READ).node_file("w1", "/etc/hosts")
                 argv = self.ssh_argv()[-1]
                 self.assertIn(expected, argv)
                 if known_hosts:
                     self.assertIn(f"UserKnownHostsFile={known_hosts}", argv)
                     self.assertNotIn("UserKnownHostsFile=/dev/null", argv)
 
-    def test_a_write_in_the_profile_read_raises_read_only_error(self) -> None:
-        with open_platform(self.options("read"), READ) as api:
+    def test_a_write_in_the_profile_read_is_refused(self) -> None:
+        with open_platform(self.options(), READ) as api:
             self.api.calls.clear()
-            with self.assertRaises(ToolError) as caught:
-                K8sWriteTools(api, WRITE).k8s_rollout_restart("Deployment", "web", "shop")
-        self.assertIsInstance(caught.exception.__cause__, ReadOnlyError)
+            for write in (lambda: api.k8s.cordon("w1"), lambda: api.k8s.delete("v1", "Pod", "x", "ns")):
+                with self.assertRaises(Refused):
+                    write()
         self.assertEqual([m for m, _ in self.api_calls() if m != "GET"], [])
 
-    def test_the_read_only_setting_of_the_profile_reaches_the_platform(self) -> None:
-        self.assertEqual((READ.read_only, WRITE.read_only), (True, False))
-        with open_platform(self.options("k8s-write"), dataclasses.replace(WRITE, read_only=True)) as api:
-            with self.assertRaises(ToolError) as caught:
-                K8sWriteTools(api, WRITE).k8s_cordon("w1")
-        self.assertIsInstance(caught.exception.__cause__, ReadOnlyError)
-
-    def test_a_write_in_the_profile_k8s_write_reaches_the_api(self) -> None:
-        with open_platform(self.options("k8s-write"), WRITE) as api:
+    def test_a_secret_is_refused_before_any_request(self) -> None:
+        with open_platform(self.options(), READ) as api:
             self.api.calls.clear()
-            with self.assertRaisesRegex(ToolError, "the fake API only reads"):
-                K8sWriteTools(api, WRITE).k8s_cordon("w1")
-        self.assertIn("PATCH", [m for m, _ in self.api_calls()])
+            with self.assertRaises(Refused):
+                api.k8s.get("v1", "Secret", "x", "ns")
+            with self.assertRaises(Refused):
+                api.k8s.list("v1", "Secret", "ns")
+        self.assertEqual(self.api_calls(), [])
 
+    def test_the_files_of_the_profile(self) -> None:
+        with open_platform(self.options(), READ) as api:
+            read = ReadTools(api, READ)
+            for path in (
+                "/etc/hosts",
+                "/etc/cni/net.d/10-flannel.conflist",
+                "/proc/meminfo",
+                "/proc/sys/net/ipv4/ip_forward",
+                "/proc/sys/net/ipv4/conf/all/rp_filter",
+                "/sys/class/net/eth0/mtu",
+                "/sys/fs/cgroup/kubepods.slice/memory.max",
+                "/var/log/syslog",
+            ):
+                self.assertTrue(read.node_file("w1", path)["exists"], path)
 
-class WriteToolTest(unittest.TestCase):
-    def test_the_write_tools(self) -> None:
-        api = mock.Mock()
-        tools = K8sWriteTools(api, WRITE)
-        self.assertEqual(tools.k8s_rollout_restart("Deployment", "web", "shop"), {"restarted": "Deployment/shop/web"})
-        api.k8s.rollout_restart.assert_called_once_with("Deployment", "web", "shop")
-        self.assertEqual(
-            tools.k8s_scale("StatefulSet", "db", "shop", 3), {"scaled": "StatefulSet/shop/db", "replicas": 3}
-        )
-        api.k8s.scale.assert_called_once_with("StatefulSet", "db", "shop", 3)
-        self.assertEqual(tools.k8s_cordon("w1"), {"cordoned": "w1"})
-        api.k8s.cordon.assert_called_once_with("w1")
-        self.assertEqual(tools.k8s_uncordon("w1"), {"uncordoned": "w1"})
-        api.k8s.uncordon.assert_called_once_with("w1")
+    def test_refused_files_send_nothing(self) -> None:
+        with open_platform(self.options(), READ) as api:
+            read = ReadTools(api, READ)
+            for path in (
+                "etc/hostname",
+                "/etc/../root/.ssh/id_ed25519",
+                "/etc//hostname",
+                "/etc/./hostname",
+                "/root/.bashrc",
+                "/home/u/.kube/config",
+                "/etc/shadow",
+                "/etc/sudoers.d/x",
+                "/etc/ssh/ssh_host_ed25519_key",
+                "/etc/kubernetes/admin.conf",
+                "/etc/kubernetes/kubelet.conf.bak",
+                "/etc/kubernetes/pki/ca.key",
+                "/etc/rancher/k3s/k3s.yaml",
+                "/etc/hostname",
+                "/etc/passwd",
+                "/etc/cni/net.d/../../shadow",
+                "/proc/mounts",
+                "/etc/wireguard/wg0.conf",
+                "/etc/NetworkManager/system-connections/home.nmconnection",
+                "/etc/krb5.keytab",
+                "/etc/ssl/private/x.pem",
+                "/proc/1/environ",
+                "/proc/self/root/root/.ssh/id_rsa",
+                "/proc/kmsg",
+                "/proc/keys",
+                "/proc/kallsyms",
+                "/proc/1/maps",
+                "/proc/net/rpc/auth.unix.ip/channel",
+                "/proc/bus/pci/00/00.0",
+                "/proc/sys/fs/binfmt_misc/status",
+                "/proc/sys/net/ipv4/tcp_fastopen_key",
+                "/sys/class/zram-control/hot_add",
+                "/sys/class/ptp/ptp0/fifo",
+                "/sys/kernel/tracing/trace_pipe",
+                "/sys/bus/pci/devices/0000:00:1f.6/config",
+                "/etc/app/DB_PASSWORD",
+            ):
+                with self.assertRaises(ToolError, msg=path) as caught:
+                    read.node_file("w1", path)
+                self.assertIsInstance(caught.exception.__cause__, Refused)
+        self.assertEqual(self.node_commands(), [])  # each path is refused before a command
 
-    def test_the_limits_of_the_write_tools(self) -> None:
-        api = mock.Mock()
-        tools = K8sWriteTools(api, WRITE)
-        for namespace in ("kube-system", "kube-public", "kube-node-lease"):
-            with self.assertRaisesRegex(ToolError, f"do not change objects in {namespace}"):
-                tools.k8s_rollout_restart("Deployment", "coredns", namespace)
-            with self.assertRaisesRegex(ToolError, f"do not change objects in {namespace}"):
-                tools.k8s_scale("Deployment", "coredns", namespace, 1)
-        for replicas in (-1, 11):
-            with self.assertRaisesRegex(ToolError, "replicas must be from 0 to 10"):
-                tools.k8s_scale("Deployment", "web", "shop", replicas)
-        with self.assertRaisesRegex(ToolError, "a Deployment or a StatefulSet"):
-            tools.k8s_scale("ReplicaSet", "web", "shop", 1)  # ty: ignore[invalid-argument-type]
-        api.k8s.rollout_restart.assert_not_called()
-        api.k8s.scale.assert_not_called()
+    def test_a_symlink_to_a_pci_device_is_refused_after_realpath(self) -> None:
+        with open_platform(self.options(), READ) as api:
+            with self.assertRaisesRegex(ToolError, "is /sys/devices/pci0000:00/0000:00:1f.6/config"):
+                ReadTools(api, READ).node_file("w1", "/sys/class/net/eth0/device/config")
+        self.assertEqual(self.node_commands(), [["realpath", "-e", "--", "/sys/class/net/eth0/device/config"]])
+
+    def test_a_blocking_file_ends_at_the_timeout(self) -> None:
+        with open_platform(self.options(), READ) as api:
+            with self.assertRaisesRegex(ToolError, "the end of the read of /var/log/fifo"):
+                ReadTools(api, READ).node_file("w1", "/var/log/fifo")
 
 
 class ServerTest(unittest.TestCase):
@@ -363,7 +362,7 @@ class ServerTest(unittest.TestCase):
         ci.build_log_lines.return_value = iter_lines(["\x1b[32mfetching\x1b[0m\r", "one\r", "two\r"])
         out = ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("deploy", "rollout", build_number=3, attempt=1, lines=2)
         self.assertEqual(out, {"found": True, "read": 3, "truncated": False, "log": "one\ntwo"})
-        ci.build_log_lines.assert_called_once_with("deploy", "rollout", build=3, attempt=1)
+        ci.build_log_lines.assert_called_once_with("deploy", "rollout", build=3, attempt=1, max_bytes=CI_LOG_BYTES)
         ci.build_log_lines.return_value = None
         self.assertEqual(
             ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("deploy", "rollout", build_number=9), {"found": False}
@@ -431,10 +430,10 @@ class ServerTest(unittest.TestCase):
         ):
             api = mock.Mock()
             api.node.return_value.name = "w1"
-            api.node.return_value.file.side_effect = lambda path, m=meminfo, la=loadavg: {
-                "/proc/meminfo": m,
-                "/proc/loadavg": la,
-            }.get(path)
+            texts = {"/proc/meminfo": meminfo, "/proc/loadavg": loadavg}
+            api.node.return_value.file.side_effect = lambda path, timeout, t=texts: FileContent(
+                path, t.get(path, ""), False
+            )
             with self.subTest(meminfo=meminfo, loadavg=loadavg):
                 with self.assertRaisesRegex(ToolError, why) as caught:
                     ReadTools(api, READ).node_resources("w1")
@@ -445,44 +444,10 @@ class ServerTest(unittest.TestCase):
         api.node.return_value = None
         api.nodes = []
         with self.assertRaisesRegex(ToolError, "no node 'x'"):
-            ReadTools(api, READ).node_file("x", "/etc/hostname")
+            ReadTools(api, READ).node_file("x", "/etc/hosts")
 
 
 class RefusalTest(unittest.TestCase):
-    def test_files_that_node_file_reads(self) -> None:
-        for path in ("/etc/hostname", "/proc/sys/net/ipv4/ip_forward", "/sys/class/net/eth0/mtu", "/var/log/syslog"):
-            self.assertIsNone(file_refusal(path, READ.file_dirs, READ.exclude_files), path)
-
-    def test_files_that_node_file_refuses(self) -> None:
-        for path in (
-            "etc/hostname",
-            "/etc/../root/.ssh/id_ed25519",
-            "/etc//hostname",
-            "/etc/./hostname",
-            "/root/.bashrc",
-            "/home/u/.kube/config",
-            "/etc/shadow",
-            "/etc/sudoers.d/x",
-            "/etc/ssh/ssh_host_ed25519_key",
-            "/etc/kubernetes/admin.conf",
-            "/etc/kubernetes/pki/ca.key",
-            "/proc/1/environ",
-            "/proc/self/task/1/environ",
-            "/proc/1/mem",
-            "/proc/kmsg",
-            "/sys/kernel/tracing/trace_pipe",
-            "/sys/kernel/debug/tracing/trace_pipe",
-            "/sys/kernel/debug",
-            "/proc/self/root/root/.ssh/id_rsa",
-            "/etc/app/DB_PASSWORD",
-        ):
-            self.assertIsNotNone(file_refusal(path, READ.file_dirs, READ.exclude_files), path)
-
-    def test_stream_files_are_refused_without_exclude_files(self) -> None:
-        for path in ("/proc/kmsg", "/proc/1/environ", "/sys/kernel/tracing/trace_pipe"):
-            self.assertIsNotNone(file_refusal(path, READ.file_dirs, ()), path)
-        self.assertIsNone(file_refusal("/etc/shadow", READ.file_dirs, ()))  # only the profile excludes it
-
     def test_journal_text_is_literal(self) -> None:
         api = mock.Mock()
         api.node.return_value.journal.entries.return_value = Journal()
@@ -492,9 +457,9 @@ class RefusalTest(unittest.TestCase):
     def test_no_secrets_from_kubernetes(self) -> None:
         api = mock.Mock()
         for kind in ("Secret", "secret", "v1/Secret"):
-            with self.assertRaisesRegex(ToolError, "the profile does not read the kind"):
+            with self.assertRaisesRegex(ToolError, "the tools do not read the kind"):
                 ReadTools(api, READ).k8s_get(kind, "x", "ns")  # ty: ignore[invalid-argument-type]
-            with self.assertRaisesRegex(ToolError, "the profile does not read the kind"):
+            with self.assertRaisesRegex(ToolError, "the tools do not read the kind"):
                 ReadTools(api, READ).k8s_list(kind)  # ty: ignore[invalid-argument-type]
             with self.assertRaisesRegex(ToolError, "the tools do not read the kind"):
                 api_version(kind)
@@ -502,12 +467,12 @@ class RefusalTest(unittest.TestCase):
         api.k8s.list.assert_not_called()
 
     def test_limits_of_the_tools(self) -> None:
-        tools = ReadTools(mock.Mock(), READ)
+        tools = ReadTools(mock.Mock(), READ, ci=mock.Mock())
         wrong: list[tuple[str, dict[str, Any]]] = [
             ("node_journal", {"node": "n1", "text": "x" * 201}),
-            ("node_journal", {"node": "n1", "max_entries": 100000}),
             ("node_iptables", {"node": "n1", "max_rules": 0}),
             ("k8s_logs", {"namespace": "ns", "pod": "p", "tail": 0}),
+            ("ci_build_log", {"pipeline": "p", "job": "j", "build_number": 1, "lines": 0}),
         ]
         for name, kwargs in wrong:
             with self.assertRaises(ToolError, msg=f"{name} {kwargs}"):
@@ -533,7 +498,7 @@ class RateLimitTest(unittest.TestCase):
             call(server, "nodes", {})
         with self.assertLogs("ktest_mcp") as logs, self.assertRaisesRegex(ToolError, "rate limit: 1 calls per minute"):
             call(server, "nodes", {})
-        self.assertIn("call nodes {} profile=read error size=0", logs.output[-1])
+        self.assertIn("call nodes {} unknown=0 profile=read error size=0", logs.output[-1])
 
 
 class Overlap:
@@ -575,46 +540,40 @@ class NodeLockTest(unittest.TestCase):
                 asyncio.run(two_calls(server, first, second))
             self.assertEqual(overlap.most, most, (first, second))
 
+    def test_no_lock_for_a_name_that_is_not_a_node(self) -> None:
+        api = no_nodes()
+        api.node.return_value = None
+        with self.assertLogs("ktest_mcp"):
+            server = build("read", PROFILES["read"], api)
+        assert isinstance(server, AuditedServer)
+        for name in ("x", "y" * 100, "z"):
+            with self.assertLogs("ktest_mcp"), self.assertRaisesRegex(ToolError, "no node"):
+                call(server, "node_journal_boots", {"node": name})
+        self.assertEqual(server.node_locks.locks, {})
+        self.assertIsInstance(server.node_locks, NodeLocks)
+
 
 class MaxItemsTest(unittest.TestCase):
-    def test_the_api_sends_max_items_plus_one(self) -> None:
+    def test_the_tools_pass_the_value_of_the_agent(self) -> None:
         api = no_nodes()
         api.k8s.nodes.return_value = [K8sNode.from_raw({"metadata": {"name": n}}) for n in ("a", "b")]
         api.k8s.pods.return_value = api.k8s.events.return_value = []
         read = ReadTools(api, READ)
-        found = read.k8s_nodes(max_items=1)
-        self.assertEqual((found["more"], [n["name"] for n in found["items"]]), (True, ["a"]))
-        self.assertEqual(read.k8s_pods(max_items=5), {"more": False, "items": []})
-        self.assertEqual(read.k8s_events(max_items=500), {"more": False, "items": []})
-        api.k8s.nodes.assert_called_once_with(limit=2)
-        api.k8s.pods.assert_called_once_with(namespace=None, selector=None, node=None, limit=6)
-        api.k8s.events.assert_called_once_with(namespace=None, object_name=None, warnings_only=False, limit=501)
-
-    def test_a_call_without_a_limit_gets_the_limit_of_the_profile(self) -> None:
-        api = no_nodes()
-        api.k8s.nodes.return_value = [K8sNode.from_raw({"metadata": {"name": n}}) for n in ("a", "b", "c")]
-        api.k8s.pods.return_value = api.k8s.events.return_value = api.k8s.list.return_value = []
-        api.k8s.logs.return_value = ""
-        strict = dataclasses.replace(READ, max_items=2, max_lines=3, max_entries=4)
-        read = ReadTools(api, strict)
-        found = read.k8s_nodes()
+        found = read.k8s_nodes(max_items=2)
         self.assertEqual((found["more"], [n["name"] for n in found["items"]]), (True, ["a", "b"]))
-        read.k8s_pods()
-        read.k8s_events()
-        read.k8s_list("Pod")
-        read.k8s_logs("ns", "p")
-        api.k8s.nodes.assert_called_once_with(limit=3)
-        api.k8s.pods.assert_called_once_with(namespace=None, selector=None, node=None, limit=3)
-        api.k8s.events.assert_called_once_with(namespace=None, object_name=None, warnings_only=False, limit=3)
-        self.assertEqual(api.k8s.list.call_args.kwargs["limit"], 3)
-        self.assertEqual(api.k8s.logs.call_args.kwargs["tail"], 3)
+        self.assertEqual(read.k8s_pods(max_items=5), {"more": False, "items": []})
+        self.assertEqual(read.k8s_events(), {"more": False, "items": []})
+        api.k8s.nodes.assert_called_once_with(limit=2)
+        api.k8s.pods.assert_called_once_with(namespace=None, selector=None, node=None, limit=5)
+        api.k8s.events.assert_called_once_with(namespace=None, object_name=None, warnings_only=False, limit=None)
 
-    def test_max_items_out_of_range_is_refused(self) -> None:
+    def test_more_uses_the_limit_of_the_profile(self) -> None:
         api = no_nodes()
-        for tool in (ReadTools(api, READ).k8s_nodes, ReadTools(api, READ).k8s_pods, ReadTools(api, READ).k8s_events):
-            with self.assertRaisesRegex(ToolError, "max_items must be from 1 to 500"):
-                tool(max_items=501)
-        self.assertEqual(api.k8s.mock_calls, [])
+        strict = dataclasses.replace(READ, limits=dataclasses.replace(READ.limits, max_items=2))
+        api.k8s.nodes.return_value = [K8sNode.from_raw({"metadata": {"name": n}}) for n in ("a", "b")]
+        self.assertTrue(ReadTools(api, strict).k8s_nodes()["more"])
+        self.assertTrue(ReadTools(api, strict).k8s_nodes(max_items=100)["more"])
+        self.assertFalse(ReadTools(api, READ).k8s_nodes()["more"])
 
 
 class RedactTest(unittest.TestCase):
@@ -644,6 +603,14 @@ class RedactTest(unittest.TestCase):
         self.assertEqual((out["data"], out["binaryData"]), ({"keys": ["a", "b"]}, {"keys": ["c"]}))
         self.assertEqual(out["metadata"]["annotations"], {"a": "b"})
 
+    def test_probe_headers_and_storage_class_parameters(self) -> None:
+        probe = {"httpGet": {"path": "/", "httpHeaders": [{"name": "Authorization", "value": "Bearer x"}]}}
+        pod = {"kind": "Pod", "spec": {"containers": [{"livenessProbe": probe}]}}
+        headers = redact(pod)["spec"]["containers"][0]["livenessProbe"]["httpGet"]["httpHeaders"]
+        self.assertEqual(headers, [{"name": "Authorization", "value": REMOVED}])
+        sc = {"kind": "StorageClass", "parameters": {"secret": "s", "fs": "ext4"}}
+        self.assertEqual(redact(sc)["parameters"], {"keys": ["fs", "secret"]})
+
     def test_objects_without_the_fields(self) -> None:
         self.assertEqual(
             redact({"kind": "Node", "metadata": {"annotations": None}}),
@@ -654,13 +621,13 @@ class RedactTest(unittest.TestCase):
 class SiteToolTest(SiteTestCase):
     """The tools against the fake site: the exact commands, node_file, and the audit line."""
 
-    def tools(self) -> tuple[ReadTools, K8sWriteTools]:
+    def tools(self) -> ReadTools:
         ci = mock.Mock()
         ci.build_log_lines.side_effect = no_lines
-        return ReadTools(self.t, READ, ci=ci), K8sWriteTools(self.t, WRITE)
+        return ReadTools(self.t, READ, ci=ci)
 
     def test_each_read_tool_sends_exact_commands(self) -> None:
-        read, _ = self.tools()
+        read = self.tools()
         for name in sorted(READ_NAMES):
             with self.subTest(tool=name):
                 self.log.write_text("")
@@ -671,20 +638,20 @@ class SiteToolTest(SiteTestCase):
                 self.assertEqual(calls, API_CALLS.get(name, []))
 
     def test_node_file_reads_without_sudo(self) -> None:
-        read, _ = self.tools()
+        read = self.tools()
         self.assertEqual(
-            read.node_file("w1", "/etc/hostname"),
-            {"exists": True, "truncated": False, "content": "the text of /etc/hostname"},
+            read.node_file("w1", "/etc/hosts"),
+            {"exists": True, "truncated": False, "content": "the text of /etc/hosts"},
         )
-        self.assertEqual(read.node_file("w1", "/etc/missing"), {"exists": False})
+        self.assertEqual(read.node_file("w1", "/var/log/missing"), {"exists": False})
         big = read.node_file("w1", "/var/log/big")
         self.assertEqual((big["truncated"], len(big["content"])), (True, 65536))
-        with self.assertRaisesRegex(ToolError, "w1: /var/log/root-only: the node refuses: permission denied"):
+        with self.assertRaisesRegex(ToolError, "w1: .*/var/log/root-only.*Permission denied"):
             read.node_file("w1", "/var/log/root-only")
-        self.assertTrue(all(argv[0] == "head" for argv in self.remote_argv()))
+        self.assertTrue(all(argv[0] in ("realpath", "timeout", "test") for argv in self.remote_argv()))
 
     def test_k8s_get_removes_the_values(self) -> None:
-        read, _ = self.tools()
+        read = self.tools()
         found = read.k8s_get("ConfigMap", "cm", "ns")
         assert found is not None
         self.assertEqual(found["data"], {"keys": ["mode", "password"]})
@@ -694,15 +661,31 @@ class SiteToolTest(SiteTestCase):
         with self.assertLogs("ktest_mcp"):
             server = build("read", PROFILES["read"], self.t)
         with self.assertLogs("ktest_mcp") as logs:
-            call(server, "node_file", {"node": "w1", "path": "/etc/hostname"})
+            call(server, "node_file", {"node": "w1", "path": "/etc/hosts"})
         self.assertRegex(
             logs.output[-1],
-            r'call node_file \{"node": "w1", "path": "/etc/hostname"\} profile=read ok size=\d+',
+            r'call node_file \{"node": "w1", "path": "/etc/hosts"\} unknown=0 profile=read ok size=\d+',
         )
-        with self.assertLogs("ktest_mcp") as logs, self.assertRaises(ToolError):
-            call(server, "node_file", {"node": "w1", "path": "/etc/shadow" + "x" * 300})
-        self.assertIn("profile=read error size=0", logs.output[-1])
-        self.assertLess(len(logs.output[-1]), 300)
+
+    def test_a_long_value_cannot_hide_the_other_arguments(self) -> None:
+        with self.assertLogs("ktest_mcp"):
+            server = build("read", PROFILES["read"], self.t)
+        with self.assertLogs("ktest_mcp") as logs:
+            call(server, "node_file", {"path": "/var/log/" + "x" * 300, "node": "w1"})
+        line = logs.output[-1]
+        self.assertIn('"node": "w1"', line)  # each value is cut, not the whole line
+        self.assertIn("profile=read ok", line)
+        self.assertLess(len(line), 300)
+        self.assertNotIn("x" * (AUDIT_VALUE + 1), line)
+
+    def test_an_unknown_argument_is_refused_before_the_call(self) -> None:
+        with self.assertLogs("ktest_mcp"):
+            server = build("read", PROFILES["read"], self.t)
+        with self.assertLogs("ktest_mcp") as logs, self.assertRaisesRegex(ToolError, "1 arguments"):
+            call(server, "node_file", {"node": "w1", "path": "/etc/hosts", "pad": "y" * 5000})
+        self.assertIn("unknown=1 profile=read error", logs.output[-1])
+        self.assertNotIn("yyy", logs.output[-1])
+        self.assertEqual(self.remote_argv(), [])
 
 
 class HostileInputTest(SiteTestCase):
@@ -714,7 +697,7 @@ class HostileInputTest(SiteTestCase):
         ci = mock.Mock()
         ci.build_log_lines.side_effect = no_lines
         with self.assertLogs("ktest_mcp"):
-            server = build("k8s-write", PROFILES["k8s-write"], self.t, ci)
+            server = build("read", PROFILES["read"], self.t, ci)
         tools = listed(server)
         reached = 0
         for name, tool in sorted(tools.items()):
@@ -738,11 +721,17 @@ class HostileInputTest(SiteTestCase):
         for argv in self.remote_argv():
             where = f"{name} {argv[:6]}"
             self.assertNotIn("sh", argv[:4], f"{where}: a shell command")
+            options = argv[: argv.index("--")] if "--" in argv else argv  # after "--", no word is an option
+            for word in options:
+                if word.startswith("-") and value in word:
+                    self.assertTrue(word.startswith("--") and word.endswith("=" + value), f"{where}: {word}")
             if value in " ".join(argv):
                 self.assertTrue(any(value in word for word in argv), where)
                 reached += 1
-        if name in READ_NAMES:
-            self.assertEqual({m for m, _ in self.api_calls()} - {"GET"}, set(), name)
+        for method, path in self.api_calls():
+            self.assertEqual(method, "GET", f"{name}: {path}")
+            segments = path.split("?")[0].split("/")
+            self.assertFalse(set(segments) & set(STREAMS), f"{name}: {path}")
         return reached
 
     def test_a_value_of_a_wrong_form_goes_to_the_agent(self) -> None:
