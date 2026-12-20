@@ -20,7 +20,7 @@ from ktest_mcp import profiles
 from ktest_mcp.profiles import PROFILES, Profile
 from ktest_mcp.redact import REMOVED, api_version, redact
 from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
-from ktest_mcp.tools import CERTIFICATES, CI_LOG_BYTES, ReadTools, ask, event_row, node_row, tool_names
+from ktest_mcp.tools import ReadTools, ask, event_row, node_row, tool_names
 
 READ_NAMES = set(tool_names(ReadTools))
 READ = PROFILES["read"]
@@ -92,7 +92,8 @@ COMMANDS: dict[str, list[list[str]]] = {
     ],
     "node_filesystems": [["df", "-B1", "--output=source,fstype,size,used,avail,itotal,iused,target"]],
     "node_certificates": [
-        SUDO + ["openssl", "x509", "-noout", "-subject", "-issuer", "-enddate", "-in", c] for c in CERTIFICATES
+        SUDO + ["openssl", "x509", "-noout", "-subject", "-issuer", "-enddate", "-in", c]
+        for c in READ.certificate_paths
     ],
     "node_iptables": [SUDO + ["iptables-save", "-t", "filter"]],
     "node_containers": [SUDO + ["crictl", "ps", "-a", "-o", "json"], *CLOCK],
@@ -223,6 +224,8 @@ class ProfileTest(unittest.TestCase):
             (65536, 500, 1000, 1 << 20, 30),
         )
         self.assertIn("/var/log/*", limits.allowed_file_paths or ())
+        self.assertEqual((READ.file_timeout, READ.ci_log_bytes), (10, 200_000_000))
+        self.assertIn("/etc/kubernetes/pki/ca.crt", READ.certificate_paths)
 
     def test_each_profile_gives_each_field(self) -> None:
         self.assertTrue(all(f.default is dataclasses.MISSING for f in dataclasses.fields(Profile)))
@@ -373,7 +376,7 @@ class ServerTest(unittest.TestCase):
         ci.build_log_lines.return_value = iter_lines(["\x1b[32mfetching\x1b[0m\r", "one\r", "two\r"])
         out = ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("deploy", "rollout", build_number=3, attempt=1, lines=2)
         self.assertEqual(out, {"found": True, "read": 3, "truncated": False, "log": "one\ntwo"})
-        ci.build_log_lines.assert_called_once_with("deploy", "rollout", build=3, attempt=1, max_bytes=CI_LOG_BYTES)
+        ci.build_log_lines.assert_called_once_with("deploy", "rollout", build=3, attempt=1, max_bytes=READ.ci_log_bytes)
         ci.build_log_lines.return_value = None
         self.assertEqual(
             ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("deploy", "rollout", build_number=9), {"found": False}

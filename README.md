@@ -122,12 +122,15 @@ A profile holds each setting that decides what an agent may touch, and how much.
 - To add or change a profile, edit `src/ktest_mcp/profiles.py`.
 - Each entry of `PROFILES` gives each setting, and each field of `Limits`. The class `Profile` has no defaults.
 
-A profile has three settings:
+A profile has these settings:
 
 - `tools`: the tool classes. ktest-mcp decides which methods of ktest-api an agent can reach.
 - `limits`: a `ktest_api.Limits`. ktest-mcp holds the values. ktest-api enforces them.
   A refused call raises `ktest_api.Refused`, and nothing goes to the node or to the API.
 - `rate_limit`: the most calls of each tool in each minute (a sliding window of 60 seconds). `None` is no limit.
+- `file_timeout`: the most seconds for one read of `node_file`. The node ends a read that blocks (a FIFO).
+- `ci_log_bytes`: the most bytes of a build log that `ci_build_log` reads.
+- `certificate_paths`: the certificates that `node_certificates` reads, with sudo.
 
 ### The profile `read`
 
@@ -145,6 +148,9 @@ Today `read` is the only profile.
 | `limits.max_log_bytes` | 1 MiB |
 | `limits.max_seconds` | 30 |
 | `rate_limit` | `None` (no rate limit) |
+| `file_timeout` | 10 seconds |
+| `ci_log_bytes` | 200 MB (200000000) |
+| `certificate_paths` | the certificates of kubeadm and of the kubelet (see below) |
 
 With `read_only`, the Kubernetes client refuses each request that is not a GET.
 It also refuses a GET of `exec`, `attach`, `portforward` and `proxy`.
@@ -191,6 +197,26 @@ Some entries are the real paths of other entries:
 - `/sys/devices/virtual/net/*` holds the real path of a virtual interface (veth, bridge, vxlan).
 - `/sys/devices/pci*/net/*` holds the real path of a physical interface.
   The PCI files of the device (`config`, `rom`) are not under `net/`.
+
+### The certificate paths
+
+`node_certificates` reads these certificates with sudo.
+It leaves out a path that does not exist on the node.
+
+```
+/etc/kubernetes/pki/ca.crt
+/etc/kubernetes/pki/apiserver.crt
+/etc/kubernetes/pki/apiserver-etcd-client.crt
+/etc/kubernetes/pki/apiserver-kubelet-client.crt
+/etc/kubernetes/pki/front-proxy-ca.crt
+/etc/kubernetes/pki/front-proxy-client.crt
+/etc/kubernetes/pki/etcd/ca.crt
+/etc/kubernetes/pki/etcd/server.crt
+/etc/kubernetes/pki/etcd/peer.crt
+/etc/kubernetes/pki/etcd/healthcheck-client.crt
+/var/lib/kubelet/pki/kubelet-client-current.pem
+/var/lib/kubelet/pki/kubelet.crt
+```
 
 ### The limits
 
@@ -429,7 +455,7 @@ Secret is not in the list.
 
 - It gives the last `lines` lines, or `lines` lines from the line `start`.
 - With `match`, it gives only the lines that contain that text.
-- It reads at most 200 MB of the log.
+- It reads at most the `ci_log_bytes` of the profile (200 MB in `read`).
 
 The tool is available only if the server starts with `--concourse-url`.
 The server reads the password from `$CONCOURSE_PASSWORD`.
@@ -522,7 +548,8 @@ See [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.m
 - ktest-api resolves the path with `realpath -e -- <path>`. The real path must also match a pattern.
 - Thus `/sys/class/net/eth0/device/config` (a symlink to a PCI device) is refused.
 - The list is narrow: some reads under `/proc` and `/sys` have side effects (an automount, a new device).
-- The read is `timeout -k 2 10 head -c <max_file_bytes + 1> -- <path>`. Thus the node ends a read that blocks (a FIFO).
+- The read is `timeout -k 2 <file_timeout> head -c <max_file_bytes + 1> -- <path>`.
+- Thus the node ends a read that blocks (a FIFO).
 - The permissions of the SSH user are the other limit.
 
 ### Removed values

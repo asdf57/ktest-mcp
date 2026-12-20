@@ -1,12 +1,17 @@
-"""The profiles of ktest-mcp. A profile holds each setting that decides what an agent may touch, and
-how much. The server selects one profile at start (--profile). The profile stays the same while the
-server runs. To add or change a profile, edit PROFILES in this file.
+"""The profiles of ktest-mcp.
+
+A profile holds each setting that decides what an agent may touch, and how much.
+- The server selects one profile at start (--profile).
+- The profile stays the same while the server runs.
+- To add or change a profile, edit PROFILES in this file.
 
 A profile has two parts:
 - limits: a ktest_api.Limits. ktest-api enforces it: the Kubernetes requests, the file reads, the sizes
   and the times. The permissions of the SSH user are a second limit of the file reads.
-- tools and rate_limit: ktest-mcp enforces them. tools decides which methods of ktest-api an agent can
-  reach. No tool reaches node.run(): ktest-api cannot judge an arbitrary command.
+- tools, rate_limit, file_timeout, ci_log_bytes and certificate_paths: ktest-mcp uses them.
+  tools decides which methods of ktest-api an agent can reach.
+
+No tool reaches node.run(): ktest-api cannot judge an arbitrary command.
 
 Each entry of PROFILES gives each field of Profile and of Limits. The dataclass Profile has no defaults.
 """
@@ -27,6 +32,9 @@ class Profile:
     tools: tuple[type, ...]  # the tool classes
     limits: Limits  # the guards that ktest-api enforces
     rate_limit: int | None  # the most calls of each tool in each minute; None: no limit
+    file_timeout: float  # seconds for one read of node_file: the node ends a read that blocks (a FIFO)
+    ci_log_bytes: int  # ci_build_log stops reading a build log after this many bytes
+    certificate_paths: tuple[str, ...]  # the certificates that node_certificates reads, with sudo
 
 
 # node_file reads only a path that matches one of these patterns (fnmatch: "*" also matches "/"). ktest-api
@@ -64,6 +72,22 @@ ALLOWED_FILE_PATHS = (
     "/sys/fs/cgroup/*",
 )
 
+# The certificates of a kubeadm cluster and of the kubelet.
+KUBEADM_CERTIFICATES = (
+    "/etc/kubernetes/pki/ca.crt",
+    "/etc/kubernetes/pki/apiserver.crt",
+    "/etc/kubernetes/pki/apiserver-etcd-client.crt",
+    "/etc/kubernetes/pki/apiserver-kubelet-client.crt",
+    "/etc/kubernetes/pki/front-proxy-ca.crt",
+    "/etc/kubernetes/pki/front-proxy-client.crt",
+    "/etc/kubernetes/pki/etcd/ca.crt",
+    "/etc/kubernetes/pki/etcd/server.crt",
+    "/etc/kubernetes/pki/etcd/peer.crt",
+    "/etc/kubernetes/pki/etcd/healthcheck-client.crt",
+    "/var/lib/kubelet/pki/kubelet-client-current.pem",
+    "/var/lib/kubelet/pki/kubelet.crt",
+)
+
 PROFILES: dict[str, Profile] = {
     # Only reads.
     "read": Profile(
@@ -79,5 +103,8 @@ PROFILES: dict[str, Profile] = {
             max_seconds=30,
         ),
         rate_limit=None,
+        file_timeout=10,
+        ci_log_bytes=200_000_000,
+        certificate_paths=KUBEADM_CERTIFICATES,
     ),
 }

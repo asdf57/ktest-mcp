@@ -25,26 +25,6 @@ if TYPE_CHECKING:
 P = ParamSpec("P")
 R = TypeVar("R")
 
-FILE_TIMEOUT = 10  # seconds for one read of node_file: the node ends a read that blocks (a FIFO)
-
-CI_LOG_BYTES = 200_000_000  # ci_build_log stops reading a build log after this many bytes
-
-# The certificates of a kubeadm cluster.
-CERTIFICATES = [
-    "/etc/kubernetes/pki/ca.crt",
-    "/etc/kubernetes/pki/apiserver.crt",
-    "/etc/kubernetes/pki/apiserver-etcd-client.crt",
-    "/etc/kubernetes/pki/apiserver-kubelet-client.crt",
-    "/etc/kubernetes/pki/front-proxy-ca.crt",
-    "/etc/kubernetes/pki/front-proxy-client.crt",
-    "/etc/kubernetes/pki/etcd/ca.crt",
-    "/etc/kubernetes/pki/etcd/server.crt",
-    "/etc/kubernetes/pki/etcd/peer.crt",
-    "/etc/kubernetes/pki/etcd/healthcheck-client.crt",
-    "/var/lib/kubelet/pki/kubelet-client-current.pem",
-    "/var/lib/kubelet/pki/kubelet.crt",
-]
-
 # Filesystems that node_filesystems leaves out unless pseudo=true: they use no disk.
 PSEUDO_FILESYSTEMS = {"tmpfs", "devtmpfs", "overlay", "squashfs", "nsfs", "efivarfs"}
 
@@ -98,15 +78,15 @@ def parse_loadavg(node: str, text: str) -> dict[str, str]:
     return {"1m": words[0], "5m": words[1], "15m": words[2], "running/total": words[3]}
 
 
-def file_text(node: Node, path: str) -> str | None:
-    """Read a file for a tool with node.file(), in FILE_TIMEOUT seconds.
+def file_text(node: Node, path: str, timeout: float) -> str | None:
+    """Read a file for a tool with node.file(), in timeout seconds.
 
     Returns:
         The text of the file, or None if the file does not exist.
 
     Raises:
         ToolError: node.file() raises a ktest_api.Error (for example Refused)."""
-    found = ask(node.file, path, timeout=FILE_TIMEOUT)
+    found = ask(node.file, path, timeout=timeout)
     return found.text if found is not None else None
 
 
@@ -213,7 +193,7 @@ class ReadTools:
           /var/log/*, /proc/sys/net/ipv4/ip_forward, /sys/class/net/*). The real path of a symlink must also match.
         - The tool reads as the SSH user, without sudo.
         - The answer has at most the max_file_bytes of the profile. truncated tells if the file is longer.
-        - A read that does not end in 10 seconds (a FIFO) fails.
+        - A read that does not end in the file_timeout of the profile (a FIFO) fails.
 
         Returns:
             exists=false if the file does not exist. Else exists=true, truncated and the content.
@@ -222,7 +202,7 @@ class ReadTools:
             ToolError: the node is not in the site; the profile refuses the path or its real path; the node
                 refuses the read (permission denied); the path is not a file that head can read. A failure
                 of ktest-api (SSH, the time) also gives a ToolError with its message."""
-        found = ask(self._node(node).file, path, timeout=FILE_TIMEOUT)
+        found = ask(self._node(node).file, path, timeout=self.profile.file_timeout)
         if found is None:
             return {"exists": False}
         return {"exists": True, "truncated": found.truncated, "content": found.text}
@@ -295,15 +275,15 @@ class ReadTools:
             ToolError: the node is not in the site, or /proc/meminfo or /proc/loadavg has a wrong form. A
                 failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its
                 message."""
-        n = self._node(node)
-        mem = ask(parse_meminfo, n.name, file_text(n, "/proc/meminfo") or "")
-        load = ask(parse_loadavg, n.name, file_text(n, "/proc/loadavg") or "")
+        n, t = self._node(node), self.profile.file_timeout
+        mem = ask(parse_meminfo, n.name, file_text(n, "/proc/meminfo", t) or "")
+        load = ask(parse_loadavg, n.name, file_text(n, "/proc/loadavg", t) or "")
         keys = ("MemTotal", "MemAvailable", "Cached", "SwapTotal", "SwapFree")
         return {
             "memory_mib": {k: mem.get(k) for k in keys},
             "load": load,
-            "cpus_online": (file_text(n, "/sys/devices/system/cpu/online") or "").strip(),
-            "pressure": {x: file_text(n, f"/proc/pressure/{x}") for x in PRESSURE},
+            "cpus_online": (file_text(n, "/sys/devices/system/cpu/online", t) or "").strip(),
+            "pressure": {x: file_text(n, f"/proc/pressure/{x}", t) for x in PRESSURE},
         }
 
     def node_filesystems(self, node: str, pseudo: bool = False) -> list[dict[str, Any]]:
@@ -324,7 +304,7 @@ class ReadTools:
         ]
 
     def node_certificates(self, node: str) -> list[dict[str, Any]]:
-        """The Kubernetes certificates of a node (the kubeadm paths) with their end date and the days
+        """The Kubernetes certificates of a node (the certificate paths of the profile) with their end date and the days
         that are left. A path that does not exist on the node is not in the list.
 
         Returns:
@@ -336,7 +316,7 @@ class ReadTools:
         n = self._node(node)
         now = time.time()
         found = []
-        for path in CERTIFICATES:
+        for path in self.profile.certificate_paths:
             cert = ask(n.certificate, path)
             if cert is not None:
                 found.append(dict(dataclasses.asdict(cert), days_left=int((cert.not_after - now) / 86400)))
@@ -551,7 +531,7 @@ class ReadTools:
           the tool stops reading there, so this is quick for a large log.
         - match: only the lines that contain this text (plain text, not a pattern). Each line then starts
           with its line number.
-        The tool reads at most 200 MB of the log; "truncated" is then true. "read" is the number of lines
+        The tool reads at most the ci_log_bytes of the profile; "truncated" is then true. "read" is the number of lines
         read.
 
         Returns:
@@ -567,7 +547,14 @@ class ReadTools:
             raise ToolError("lines must be 1 or more")
         if start is not None and start < 1:
             raise ToolError("start must be 1 or more")
-        found = ask(self.ci.build_log_lines, pipeline, job, build=build_number, attempt=attempt, max_bytes=CI_LOG_BYTES)
+        found = ask(
+            self.ci.build_log_lines,
+            pipeline,
+            job,
+            build=build_number,
+            attempt=attempt,
+            max_bytes=self.profile.ci_log_bytes,
+        )
         if found is None:
             return {"found": False}
         kept: collections.deque[str] = collections.deque(maxlen=lines if start is None else None)
@@ -575,7 +562,7 @@ class ReadTools:
         try:
             for number, line in enumerate(found, 1):
                 size += len(line.encode()) + 1
-                truncated = size >= CI_LOG_BYTES  # ktest-api stops after the line that reaches CI_LOG_BYTES
+                truncated = size >= self.profile.ci_log_bytes  # ktest-api stops after the line that reaches it
                 if start is not None and number < start:
                     continue
                 line = ANSI.sub("", line).replace("\r", "")
