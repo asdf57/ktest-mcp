@@ -1,13 +1,13 @@
 # ktest-mcp
 
-ktest-mcp is an MCP server that gives an agent tools on a Kubernetes site: the nodes over SSH, the
+ktest-mcp is an MCP server. It gives an agent tools for a Kubernetes site: the nodes over SSH, the
 cluster through its API, and the logs of a Concourse build. The server is read-only by default. A
-write tool exists only if you name it when the server starts.
+write tool is available only if you name it when the server starts.
 
-ktest-mcp is a consumer of [ktest-api](https://github.com/asdf57/ktest-api), as
-[ktest](https://github.com/asdf57/ktest) is. It uses only the public API of ktest-api.
+ktest-mcp uses [ktest-api](https://github.com/asdf57/ktest-api), as
+[ktest](https://github.com/asdf57/ktest) does. It uses only the public API of ktest-api.
 
-ktest-mcp needs a kubeconfig, SSH access to the nodes, an Ansible inventory, and Python 3.12.
+ktest-mcp needs Python 3.12, an Ansible inventory, SSH access to the nodes, and a kubeconfig.
 
 ## Install
 
@@ -15,19 +15,7 @@ ktest-mcp needs a kubeconfig, SSH access to the nodes, an Ansible inventory, and
 uv tool install git+ssh://git@github.com/asdf57/ktest-mcp.git
 ```
 
-## Read-only access for an agent
-
-An agent reads a site through the server. The server is the limit: the agent gets only its tools,
-and each tool is hardened.
-
-![An agent finds why pods on beelink stay Terminating, with the read-only MCP tools](docs/agent-debug.gif)
-
-The GIF replays a real run on the lab. 80 pods on beelink stayed Terminating after a scale-down. The
-agent found the cause: the CNI DEL calls wait in a queue for the xtables lock, and a large NAT table
-makes each call slow. The agent had only the MCP tools: no shell, no web.
-To pause and rewind, open the video: [docs/agent-debug.mp4](docs/agent-debug.mp4).
-
-## The server
+## Start the server
 
 ```sh
 ktest-mcp --inventory hosts.yaml                                     # read-only
@@ -37,95 +25,68 @@ ktest-mcp --inventory hosts.yaml --allow-write k8s_rollout_restart   # one write
 The options:
 
 - `--inventory`: the Ansible inventory of the nodes. This option is necessary.
-- `--user`, `--ssh-key`: the SSH user (default: from the inventory) and its private key.
+- `--user`, `--ssh-key`: the SSH user and its private key. The default user comes from the
+  inventory.
 - `--kubeconfig`, `--context`: the cluster. The default kubeconfig is `$KUBECONFIG`, then
   `~/.kube/config`.
-- `--concourse-url`, `--concourse-user`, `--concourse-team`: a Concourse for the tool `ci_build_log`.
-- `--allow-write <tool>`: offer this write tool.
+- `--concourse-url`, `--concourse-user`, `--concourse-team`: the Concourse for the tool
+  `ci_build_log`.
+- `--allow-write <tool>`: make this write tool available. Give the option one time for each tool.
 
-`python -m ktest_mcp` is the same as `ktest-mcp`.
+`python -m ktest_mcp` is the same as `ktest-mcp`. The server writes a log line for each call to
+stderr.
 
-The read tools (`ReadTools`) read:
-- on a node: the journal and the kernel log (as dmesg) by time range or text, a short form for common
-  kernel problems, the boots, memory, load and pressure, filesystems, Kubernetes certificates, files,
-  processes with their state, packages, systemd units with their start order, network interfaces,
-  iptables rules, and containers;
-- in the cluster: the nodes with their conditions, events, objects, pods, and pod logs (also the log
-  before a restart);
-- in CI: the log of a Concourse build or rerun (`ci_build_log`). This tool exists only if the server
-  starts with `--concourse-url` and `--concourse-user`. The password comes from
-  `$CONCOURSE_PASSWORD`, so the agent and the process list do not see it.
+## Add the server to an agent
 
-The write tools (`WriteTools`) change the site. Each does one narrow change:
+The client of the agent starts the server as a command and talks to it over stdio. Use the same
+command and options in each client.
 
-- `k8s_rollout_restart`: restart the pods of a Deployment, StatefulSet or DaemonSet, as
-  `kubectl rollout restart` does.
-
-The server offers a write tool only if `--allow-write <tool>` names it. Give the option once for each
-tool. An unknown name stops the server at start. A write tool has `read_only_hint=false` and
-`destructive_hint=true`, so the client asks you before each call unless you allow the tool. A
-profile for an agent is its launch command: one `claude mcp add` entry with the options of that
-agent.
-
-The log of each call goes to stderr.
-
-## Concourse build logs
-
-The tool `ci_build_log` gives the log of a Concourse build to an agent: the last `lines` lines, or
-`lines` lines from line `start`, and with `match` only the lines that contain a text. The tool reads
-at most 200 MB of a log. In the video below, a CI job deploys `shop/web` on kind and fails. The agent
-starts from the build log, finds the pods and the `FailedMount` events, and compares the hostPath
-file on the two nodes. The config file exists only on the control-plane node. The agent had only the
-read-only MCP tools.
-
-![An agent debugs a failed Concourse build with the read-only MCP tools](docs/ci-debug.gif)
-
-To pause and rewind, open the video: [docs/ci-debug.mp4](docs/ci-debug.mp4).
-
-## How the tools are hardened
-
-The server connects with the access that you give it, also root. These rules keep the agent inside
-the tools:
-
-- **No shell.** A value of the agent goes to a node only as one argument of an exact command (a
-  list). A test gives each tool a value with shell code and options in it, and fails if the value
-  reaches a shell.
-- **Literal values.** The tools take names and literal text, not regular expressions. ktest-api
-  checks the form of each value before it sends it (see "Checked values" in the README of
-  ktest-api).
-- **Read tools only read.** A test runs each read tool, also with hostile values, against a fake
-  site. It fails if a read tool sends a call other than GET to the API server, or a command that is
-  not on a fixed list of read commands (`cat`, `journalctl`, `iptables-save`, `systemctl show`, ...).
-- **No secrets.** `node_file` reads only under `/etc`, `/proc`, `/sys` and `/var/log`, after it
-  follows the symlinks. It refuses files that can hold a secret: keys, kubeconfigs, `/etc/shadow`,
-  `/etc/sudoers*`, `/proc/<pid>/environ` and others (`SECRET_FILES`). `k8s_get` and `k8s_list`
-  refuse Secrets.
-- **Limited answers.** Each tool cuts its answer: entries, lines, rules, items and file size.
-
-Your part:
-
-- Give the agent only the MCP tools. Deny the shell, the file tools and the web, for example
-  `claude --allowedTools "mcp__ktest-lab__*" --disallowedTools "Bash,Read,Edit,Write,WebFetch,WebSearch"`.
-  An agent with a shell can go around the server.
-- Keep the SSH key and the kubeconfig of the server where the agent cannot read them.
-- Read-only is not secret-free. Logs, journals and ConfigMaps can contain passwords or tokens, and
-  the agent can read them.
-
-To give an agent fewer tools, list them in its client, for example in `permissions.allow` of the
-`.claude/settings.json` of the agent.
-
-## Try it with an agent
-
-Add the server to Claude Code:
+Claude Code:
 
 ```sh
-claude mcp add ktest-lab -- ktest-mcp --inventory /path/to/hosts.yaml
+claude mcp add ktest -- ktest-mcp --inventory /path/to/hosts.yaml
 ```
 
-From a checkout of ktest-mcp, without an install:
+opencode, in `opencode.json`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "ktest": {
+      "type": "local",
+      "command": ["ktest-mcp", "--inventory", "/path/to/hosts.yaml"]
+    }
+  }
+}
+```
+
+Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.ktest]
+command = "ktest-mcp"
+args = ["--inventory", "/path/to/hosts.yaml"]
+```
+
+Cursor and Claude Desktop, in their MCP settings file:
+
+```json
+{
+  "mcpServers": {
+    "ktest": {
+      "command": "ktest-mcp",
+      "args": ["--inventory", "/path/to/hosts.yaml"]
+    }
+  }
+}
+```
+
+To start the server from a checkout of ktest-mcp, without an install, use this command in place of
+`ktest-mcp`:
 
 ```sh
-claude mcp add ktest-lab -- uv run --directory /path/to/ktest-mcp ktest-mcp --inventory /path/to/hosts.yaml
+uv run --directory /path/to/ktest-mcp ktest-mcp --inventory /path/to/hosts.yaml
 ```
 
 Then ask questions in plain words. Examples:
@@ -144,16 +105,77 @@ Then ask questions in plain words. Examples:
 - "Is a node short of memory or disk? Show the pressure and the fullest filesystems."
 - "Why does the pod X not start? Look at its events."
 - "How many processes run on zima, and are any in the state D or Z?"
-- "Read the Secret of the ServiceAccount default." The agent must report that it cannot.
+- "The CI job deploy-web failed. Read its build log and find the cause in the cluster."
+- "Read the Secret of the ServiceAccount default." The agent must tell you that it cannot.
+
+## The tools
+
+The read tools read data. They change nothing.
+
+- On a node: the journal and the kernel log by time range or by text, the common kernel problems,
+  the boots, the memory, the load and the pressure, the filesystems, the Kubernetes certificates,
+  files, the processes and their states, the packages, the systemd units and their start order,
+  the network interfaces, the iptables rules, and the containers.
+- In the cluster: the nodes and their conditions, the events, the objects, the pods, and the pod
+  logs. A pod log can also be the log before the last restart.
+- In CI: the log of a Concourse build or of a rerun (`ci_build_log`). The tool gives the last
+  `lines` lines, or `lines` lines from the line `start`. With `match`, it gives only the lines that
+  contain that text. It reads 200 MB of a log at most. The tool is available only if the server
+  starts with `--concourse-url` and `--concourse-user`. The server reads the password from
+  `$CONCOURSE_PASSWORD`, so the agent and the process list do not see it.
+
+The write tools change the site. Each write tool makes one narrow change:
+
+- `k8s_rollout_restart`: restart the pods of a Deployment, a StatefulSet or a DaemonSet, as
+  `kubectl rollout restart` does.
+
+A write tool is available only if `--allow-write` names it. An unknown name stops the server at
+start. Each write tool has `read_only_hint=false` and `destructive_hint=true`. The client then asks
+you before each call, unless you allow the tool. To give an agent its own set of tools, give it its
+own client entry with its own options.
+
+## How the tools are hardened
+
+The server connects with the access that you give it. This can be root. These rules keep the agent
+inside the tools:
+
+- **No shell.** A value from the agent goes to a node only as one argument of an exact command. A
+  test gives each tool values that contain shell code and options. The test fails if a value gets
+  to a shell.
+- **Literal values.** The tools take names and literal text, not regular expressions. ktest-api
+  checks the form of each value before it sends the value. See "Checked values" in the
+  documentation of ktest-api.
+- **Read tools only read.** A test runs each read tool against a fake site, also with hostile
+  values. The test fails if a read tool sends a request other than GET to the API server. The test
+  also fails if a read tool sends a command that is not on a fixed list of read commands (`cat`,
+  `journalctl`, `iptables-save`, `systemctl show`, and others).
+- **No secrets.** `node_file` reads only under `/etc`, `/proc`, `/sys` and `/var/log`, after it
+  follows the symlinks. It refuses the files that can hold a secret: keys, kubeconfigs,
+  `/etc/shadow`, `/etc/sudoers*`, `/proc/<pid>/environ`, and others (`SECRET_FILES`). `k8s_get` and
+  `k8s_list` refuse Secrets.
+- **Limited answers.** Each tool limits its answer: the entries, the lines, the rules, the items,
+  and the file size.
+- **Only the public API.** ktest-mcp uses only the public API of ktest-api. A test fails if the
+  code imports a private part.
+
+Your part:
+
+- Give the agent only the MCP tools. Deny the shell, the file tools and the web tools. An agent with
+  a shell can go around the server. For example, in Claude Code:
+  `claude --allowedTools "mcp__ktest__*" --disallowedTools "Bash,Read,Edit,Write,WebFetch,WebSearch"`.
+  In opencode, set `"tools": {"bash": false, "edit": false, "write": false, "webfetch": false}`.
+- Keep the SSH key and the kubeconfig of the server where the agent cannot read them.
+- Read-only does not mean free of secrets. Logs, journals and ConfigMaps can contain passwords or
+  tokens, and the agent can read them.
 
 ## Development
 
 ```sh
 make test    # ty, pylint, ruff format, and the unit tests with coverage
-make fmt     # format with ruff format
+make fmt     # format the code with ruff format
 ```
 
-ktest-mcp gets ktest-api from git (the branch main). To use a new ktest-api main:
+ktest-mcp gets ktest-api from git (the branch main). To use a new main of ktest-api:
 
 ```sh
 UV_NO_GITHUB_FAST_PATH=1 uv lock --upgrade-package ktest-api --refresh-package ktest-api

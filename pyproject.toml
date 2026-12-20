@@ -6,7 +6,7 @@ requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
-    "ktest-api @ git+https://github.com/asdf57/ktest-api@main",
+    "ktest-api @ git+ssh://git@github.com/asdf57/ktest-api.git@main",
     "mcp>=2.3.0",
 ]
 
