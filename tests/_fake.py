@@ -3,7 +3,8 @@ The Platform of the test is a real ktest_api.Platform: it reaches the fakes thro
 settings (the kubeconfig, the inventory) and the ssh program on PATH.
 
 The fake ssh runs nothing. It records the remote command, and gives an empty output with exit code 0.
-For realpath, it gives the path back."""
+It answers some reads: `head -c N -- <path>` (the text of the file, a refusal or a missing file), two
+/proc files, the clock of crictl, and openssl (no certificate)."""
 
 import http.server
 import json
@@ -30,7 +31,25 @@ RESOURCES = {
         {"name": "nodes", "kind": "Node", "namespaced": False, "verbs": ["get", "list"]},
         {"name": "pods", "kind": "Pod", "namespaced": True, "verbs": ["get", "list"]},
         {"name": "events", "kind": "Event", "namespaced": True, "verbs": ["list"]},
+        {"name": "configmaps", "kind": "ConfigMap", "namespaced": True, "verbs": ["get", "list"]},
     ],
+}
+APPS = {
+    "kind": "APIResourceList",
+    "groupVersion": "apps/v1",
+    "resources": [{"name": "deployments", "kind": "Deployment", "namespaced": True, "verbs": ["get", "list"]}],
+}
+
+# A ConfigMap with data and the last-applied annotation, at /api/v1/namespaces/ns/configmaps/cm.
+CONFIG_MAP = {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+        "name": "cm",
+        "namespace": "ns",
+        "annotations": {"kubectl.kubernetes.io/last-applied-configuration": '{"data": {"password": "p"}}'},
+    },
+    "data": {"password": "p", "mode": "x"},
 }
 
 # The fake ssh: ssh [options] <host> -- <remote>. It appends the remote command to $FAKE_SSH_LOG as one
@@ -43,8 +62,26 @@ with open(os.environ["FAKE_SSH_LOG"], "a", encoding="utf-8") as log:
 words = shlex.split(remote)
 if words[:3] == ["sudo", "-n", "--"]:
     words = words[3:]
-if words and words[0] == "realpath":
-    print(words[-1])
+CAT = {"/proc/meminfo": "MemTotal:  2048 kB\\n", "/proc/loadavg": "0.1 0.2 0.3 1/2 3\\n"}
+if words[:2] == ["cat", "--"] and words[2] in CAT:
+    print(CAT[words[2]], end="")
+elif words[:2] == ["openssl", "x509"]:
+    print(f"Could not open file or uri for loading certificate from {words[-1]}: No such file", file=sys.stderr)
+    sys.exit(1)
+elif words[:1] == ["printf"] or remote.startswith("sh -c") and "printf" in remote:
+    print("1000.0 10.0")
+elif words[:2] == ["head", "-c"]:
+    path = words[-1]
+    if path == "/var/log/big":
+        print("x" * 70000, end="")
+    elif path == "/var/log/root-only":
+        print(f"head: cannot open '{path}' for reading: Permission denied", file=sys.stderr)
+        sys.exit(1)
+    elif path == "/etc/missing":
+        print(f"head: cannot open '{path}' for reading: No such file or directory", file=sys.stderr)
+        sys.exit(1)
+    else:
+        print(f"the text of {path}", end="")
 """
 
 
@@ -56,6 +93,10 @@ class _API(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/api/v1":
             body: dict[str, Any] = RESOURCES
+        elif path == "/apis/apps/v1":
+            body = APPS
+        elif path == "/api/v1/namespaces/ns/configmaps/cm":
+            body = CONFIG_MAP
         elif path == "/api/v1/nodes":
             body = {"kind": "NodeList", "items": [NODE]}
         else:
@@ -121,6 +162,8 @@ class SiteTestCase(unittest.TestCase):
         ssh.chmod(0o755)
         self.log = root / "ssh.log"
         self.log.touch()
+        self.inventory = str(root / "inventory.yaml")
+        self.kubeconfig = str(root / "kubeconfig")
         (root / "inventory.yaml").write_text("all: {hosts: {w1: {ansible_host: 10.0.0.1, ansible_user: u}}}\n")
         port = self.api.server_address[1]
         (root / "kubeconfig").write_text(
@@ -144,6 +187,11 @@ class SiteTestCase(unittest.TestCase):
 
     def commands(self) -> list[str | list[str]]:
         return [command_of(json.loads(line)) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def remote_argv(self) -> list[list[str]]:
+        """The remote commands that reached ssh, each split as the shell of the node splits it: with the
+        sudo prefix, and `sh -c <cmd>` for a shell command."""
+        return [shlex.split(json.loads(line)) for line in self.log.read_text(encoding="utf-8").splitlines()]
 
     def api_calls(self) -> list[tuple[str, str]]:
         return list(self.api.calls)

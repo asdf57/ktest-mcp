@@ -1,8 +1,8 @@
 # ktest-mcp
 
 ktest-mcp is an MCP server. It gives an agent tools for a Kubernetes site: the nodes over SSH, the
-cluster through its API, and the logs of a Concourse build. The server is read-only by default. A
-write tool is available only if you name it when the server starts.
+cluster through its API, and the logs of a Concourse build. The server is read-only by default. The
+write tools are available only in the profile `k8s-write`.
 
 ktest-mcp uses [ktest-api](https://github.com/asdf57/ktest-api), as
 [ktest](https://github.com/asdf57/ktest) does. It uses only the public API of ktest-api.
@@ -18,9 +18,22 @@ uv tool install git+ssh://git@github.com/asdf57/ktest-mcp.git
 ## Start the server
 
 ```sh
-ktest-mcp --inventory hosts.yaml                                     # read-only
-ktest-mcp --inventory hosts.yaml --allow-write k8s_rollout_restart   # one write tool
+ktest-mcp --inventory hosts.yaml                          # the profile read
+ktest-mcp --inventory hosts.yaml --profile k8s-write      # also the Kubernetes write tools
 ```
+
+A profile is a fixed set of tools and a list of files that `node_file` refuses. The profile stays
+the same while the server runs. The server writes the profile and the count of its tools to stderr
+at start, for example `profile read: 20 tools (20 read)` (without a Concourse).
+
+| Profile          | Tools                              | Kubernetes client                         |
+|------------------|------------------------------------|-------------------------------------------|
+| `read` (default) | the read tools                     | read-only: it refuses each change         |
+| `k8s-write`      | the read tools and the write tools | it sends the changes of the write tools   |
+
+Each profile has `exclude_files`: the globs of the files that `node_file` refuses. Today both
+profiles exclude the same files (`SECRET_GLOBS` in `server.py`): keys, kubeconfigs, `/etc/shadow`,
+`/etc/sudoers*`, `/proc/<pid>/environ`, and other files that can hold a secret.
 
 The options:
 
@@ -31,10 +44,11 @@ The options:
   `~/.kube/config`.
 - `--concourse-url`, `--concourse-user`, `--concourse-team`: the Concourse for the tool
   `ci_build_log`.
-- `--allow-write <tool>`: make this write tool available. Give the option one time for each tool.
+- `--profile`: `read` (the default) or `k8s-write`.
 
-`python -m ktest_mcp` is the same as `ktest-mcp`. The server writes a log line for each call to
-stderr.
+`python -m ktest_mcp` is the same as `ktest-mcp`. The server writes a log line for each call of a
+tool to stderr: the tool, the arguments (at most 200 characters), the profile, `ok` or `error`, and
+the size of the answer.
 
 ## Add the server to an agent
 
@@ -45,7 +59,10 @@ Claude Code:
 
 ```sh
 claude mcp add ktest -- ktest-mcp --inventory /path/to/hosts.yaml
+claude mcp add ktest-write -- ktest-mcp --inventory /path/to/hosts.yaml --profile k8s-write
 ```
+
+To give an agent the write tools, give it a client entry with `--profile k8s-write`.
 
 opencode, in `opencode.json`:
 
@@ -110,49 +127,69 @@ Then ask questions in plain words. Examples:
 
 ## The tools
 
-The read tools read data. They change nothing.
+The profile `read` has the read tools. They read data and change nothing:
 
 - On a node: the journal and the kernel log by time range or by text, the common kernel problems,
   the boots, the memory, the load and the pressure, the filesystems, the Kubernetes certificates,
   files, the processes and their states, the packages, the systemd units and their start order,
   the network interfaces, the iptables rules, and the containers.
-- In the cluster: the nodes and their conditions, the events, the objects, the pods, and the pod
-  logs. A pod log can also be the log before the last restart.
+- In the cluster: the nodes and their conditions, the events, the pods, and the pod logs. A pod log
+  can also be the log before the last restart. `k8s_get` and `k8s_list` read the objects of a fixed
+  list of kinds: Pod, Node, Namespace, Deployment, DaemonSet, StatefulSet, ReplicaSet, Service,
+  Endpoints, Event, ConfigMap, Job, CronJob, PersistentVolume, PersistentVolumeClaim, StorageClass,
+  Ingress, NetworkPolicy, ServiceAccount, Lease and CustomResourceDefinition. Secret is not in the
+  list.
 - In CI: the log of a Concourse build or of a rerun (`ci_build_log`). The tool gives the last
   `lines` lines, or `lines` lines from the line `start`. With `match`, it gives only the lines that
   contain that text. It reads 200 MB of a log at most. The tool is available only if the server
   starts with `--concourse-url` and `--concourse-user`. The server reads the password from
   `$CONCOURSE_PASSWORD`, so the agent and the process list do not see it.
 
-The write tools change the site. Each write tool makes one narrow change:
+The profile `k8s-write` also has the write tools. Each write tool makes one narrow change:
 
 - `k8s_rollout_restart`: restart the pods of a Deployment, a StatefulSet or a DaemonSet, as
   `kubectl rollout restart` does.
+- `k8s_scale`: set the replicas of a Deployment or a StatefulSet. The count must be from 0 to 10.
+- `k8s_cordon`, `k8s_uncordon`: stop or let new pods on a node, as `kubectl cordon` and
+  `kubectl uncordon` do.
 
-A write tool is available only if `--allow-write` names it. An unknown name stops the server at
-start. Each write tool has `read_only_hint=false` and `destructive_hint=true`. The client then asks
-you before each call, unless you allow the tool. To give an agent its own set of tools, give it its
-own client entry with its own options.
+`k8s_rollout_restart` and `k8s_scale` do not change objects in `kube-system`, `kube-public` and
+`kube-node-lease`. Each write tool has `read_only_hint=false` and `destructive_hint=true`. The client
+then asks you before each call, unless you allow the tool.
 
 ## How the tools are hardened
 
 The server connects with the access that you give it. This can be root. These rules keep the agent
 inside the tools:
 
+- **A read-only client in the profile read.** In the profile `read`, the Kubernetes client of the
+  server is read-only (`read_only=True` of ktest-api). It refuses each request that is not a GET,
+  and a GET of `exec`, `attach`, `portforward` and `proxy`. A test makes a write through the client
+  of the profile `read`. The test fails if the write is not refused.
 - **No shell.** A value from the agent goes to a node only as one argument of an exact command. A
-  test gives each tool values that contain shell code and options. The test fails if a value gets
-  to a shell.
+  test gives each parameter of each tool hostile values: shell code, options, `..`, a very long
+  text, a line break, a quote, and Unicode control characters. The test fails if a value gets to a
+  shell or is split into two arguments.
+- **Exact commands.** A test runs each read tool against a fake site. It compares each command with
+  the exact command in the test, also the `sudo` prefix. It compares each request to the API server
+  with the exact request. The test fails if a command or a request is different.
 - **Literal values.** The tools take names and literal text, not regular expressions. ktest-api
-  checks the form of each value before it sends the value. See "Checked values" in the
+  checks the form of each value before it sends the value. See
+  [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.md) in the
   documentation of ktest-api.
-- **Read tools only read.** A test runs each read tool against a fake site, also with hostile
-  values. The test fails if a read tool sends a request other than GET to the API server. The test
-  also fails if a read tool sends a command that is not on a fixed list of read commands (`cat`,
-  `journalctl`, `iptables-save`, `systemctl show`, and others).
-- **No secrets.** `node_file` reads only under `/etc`, `/proc`, `/sys` and `/var/log`, after it
-  follows the symlinks. It refuses the files that can hold a secret: keys, kubeconfigs,
-  `/etc/shadow`, `/etc/sudoers*`, `/proc/<pid>/environ`, and others (`SECRET_FILES`). `k8s_get` and
-  `k8s_list` refuse Secrets.
+- **node_file without sudo.** `node_file` reads with one command, `head -c 65537 -- <path>`, as
+  the SSH user, without sudo. Before the read, it checks the path that the agent gives. The path must
+  be absolute and normalized (no `.`, `..` or `//`), and under `/etc`, `/proc`, `/sys` or
+  `/var/log`. The tool refuses the `exclude_files` of the profile. It also refuses files that do not
+  end or that hold kernel data: `/proc/kmsg`, `/proc/<pid>/environ`, `/proc/<pid>/mem`,
+  `/sys/kernel/tracing` and `/sys/kernel/debug`. A read stops after 10 seconds. If the node refuses
+  the read, the agent gets "the node refuses: permission denied". The check does not follow
+  symlinks. The permissions of the SSH user are the other limit. A root SSH user can read each file
+  that `exclude_files` does not name, also through a symlink.
+- **Closed kinds and removed values.** `k8s_get` and `k8s_list` read only the kinds of the list.
+  They remove the value of each env variable in a pod and in a pod template (the name and
+  `valueFrom` stay). They give only the keys of the `data` and `binaryData` of a ConfigMap. They
+  remove the annotation `kubectl.kubernetes.io/last-applied-configuration`.
 - **Limited answers.** Each tool limits its answer: the entries, the lines, the rules, the items,
   and the file size.
 - **Only the public API.** ktest-mcp uses only the public API of ktest-api. A test fails if the
@@ -165,8 +202,9 @@ Your part:
   `claude --allowedTools "mcp__ktest__*" --disallowedTools "Bash,Read,Edit,Write,WebFetch,WebSearch"`.
   In opencode, set `"tools": {"bash": false, "edit": false, "write": false, "webfetch": false}`.
 - Keep the SSH key and the kubeconfig of the server where the agent cannot read them.
-- Read-only does not mean free of secrets. Logs, journals and ConfigMaps can contain passwords or
-  tokens, and the agent can read them.
+- Use an SSH user that is not root. Then the permissions of the node also limit `node_file`.
+- Read-only does not mean free of secrets. Logs, journals, files and objects can contain passwords
+  or tokens, and the agent can read them.
 
 ## Development
 

@@ -17,12 +17,13 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("usage: ktest-mcp [-h] --inventory INVENTORY", done.stdout)
         self.assertIn("It uses the public API of", done.stdout)
-        self.assertIn("--allow-write TOOL", done.stdout)
+        self.assertIn("--profile {read,k8s-write}", done.stdout)
+        self.assertNotIn("--allow-write", done.stdout)
 
-    def test_an_unknown_write_tool_stops_the_start(self) -> None:
-        done = ktest_mcp("--inventory", "hosts.yaml", "--allow-write", "k8s_delete")
+    def test_an_unknown_profile_stops_the_start(self) -> None:
+        done = ktest_mcp("--inventory", "hosts.yaml", "--profile", "admin")
         self.assertEqual(done.returncode, 2)
-        self.assertIn("no write tool k8s_delete", done.stderr)
+        self.assertIn("invalid choice: 'admin'", done.stderr)
 
     def test_a_concourse_needs_the_password(self) -> None:
         done = ktest_mcp("--inventory", "hosts.yaml", "--concourse-url", "https://ci.example")

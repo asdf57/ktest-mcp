@@ -1,70 +1,119 @@
 """An MCP server that gives an agent tools on a site. It uses the public API of ktest-api.
 
-    ktest-mcp --inventory hosts.yaml [--allow-write k8s_rollout_restart]
+    ktest-mcp --inventory hosts.yaml [--profile read|k8s-write]
 
-The server is read-only by default: it offers each tool of ReadTools. It offers a tool of WriteTools
-only if --allow-write names it. The server is the limit. Give the agent only these tools: no shell,
+A profile is a fixed set of tool classes (PROFILES). The profile "read" (the default) offers the tools
+of ReadTools, and its Kubernetes client is read-only (read_only=True). The profile "k8s-write" also
+offers the tools of K8sWriteTools. The server is the limit. Give the agent only these tools: no shell,
 no file tools, no web.
 - Each tool runs fixed commands. A value of the agent goes to a node only as one argument of an exact
   command (a list), never through a shell.
 - The tools take names and literal text, not regular expressions. ktest-api checks the form of each
   value (a unit, a time, a package name) before it sends it.
-- node_file reads only under FILE_DIRS, and refuses SECRET_FILES. k8s_get and k8s_list refuse Secrets.
+- node_file reads as the SSH user, without sudo, only under FILE_DIRS. It refuses STREAM_FILES and the
+  exclude_files of the profile. A root SSH user can read each other file.
+- k8s_get and k8s_list read only the kinds of ReadKind, and remove the values of env variables, the
+  data of ConfigMaps and the last-applied annotation.
 - Each tool limits the size of its answer.
-Each call goes to stderr.
+Each call of a tool goes to stderr: the tool, the arguments, the profile and the size of the answer.
 """
 
 import argparse
-import logging
+import collections
+import copy
 import dataclasses
 import fnmatch
+import json
+import logging
 import os
 import posixpath
 import re
-import sys
 import time
-import collections
 from collections.abc import Callable
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, Literal, ParamSpec, TypeVar, override
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, ToolAnnotations
 
 from ktest_api import Error, Event, JSONError, Node, Platform, RestartKind, Table, concourse
+
+log = logging.getLogger("ktest_mcp")
 
 P = ParamSpec("P")
 R = TypeVar("R")
 
-# node_file reads only under these directories, and never a file that matches SECRET_FILES (also
-# after the symlinks). fnmatch: "*" also matches "/".
+# node_file reads only under these directories, and never a file that matches STREAM_FILES or the
+# exclude_files of the profile. fnmatch: "*" also matches "/". The check is on the path that the agent
+# gives. The read runs as the SSH user without sudo: the permissions of that user are the other limit.
 FILE_DIRS = ("/etc/", "/proc/", "/sys/", "/var/log/")
-SECRET_FILES = [
-    "/etc/shadow*",
-    "/etc/gshadow*",
-    "/etc/sudoers*",
-    "/etc/ssh/*key*",
-    "/etc/kubernetes/*.conf",
-    "/proc/kcore",
+# Files that do not end, or that hold kernel data: a read can block or show memory.
+STREAM_FILES = [
+    "/proc/kmsg",
     "/proc/*/environ",
     "/proc/*/mem",
-    "/proc/*/root*",
-    "/proc/*/cwd*",
-    "/proc/*/fd/*",
-    "/proc/*/map_files/*",
-    "*.key",
-    "*.p12",
-    "*.pfx",
-    "*.jks",
-    "*secret*",
-    "*token*",
-    "*password*",
-    "*credential*",
+    "/sys/kernel/tracing",
+    "/sys/kernel/tracing/*",
+    "/sys/kernel/debug",
+    "/sys/kernel/debug/*",
 ]
-FILE_LIMIT = 65536  # characters of a file in one answer
+FILE_LIMIT = 65536  # bytes of a file in one answer
+FILE_TIMEOUT = 10  # seconds for one read of node_file: a FIFO does not end
 
-# Kubernetes kinds that k8s_get and k8s_list refuse.
-SECRET_KINDS = {"secret"}
+# The kinds that k8s_get and k8s_list read, and their apiVersion. There is no Secret.
+ReadKind = Literal[
+    "Pod",
+    "Node",
+    "Namespace",
+    "Deployment",
+    "DaemonSet",
+    "StatefulSet",
+    "ReplicaSet",
+    "Service",
+    "Endpoints",
+    "Event",
+    "ConfigMap",
+    "Job",
+    "CronJob",
+    "PersistentVolume",
+    "PersistentVolumeClaim",
+    "StorageClass",
+    "Ingress",
+    "NetworkPolicy",
+    "ServiceAccount",
+    "Lease",
+    "CustomResourceDefinition",
+]
+API_VERSIONS: dict[str, str] = {
+    "Pod": "v1",
+    "Node": "v1",
+    "Namespace": "v1",
+    "Service": "v1",
+    "Endpoints": "v1",
+    "Event": "v1",
+    "ConfigMap": "v1",
+    "PersistentVolume": "v1",
+    "PersistentVolumeClaim": "v1",
+    "ServiceAccount": "v1",
+    "Deployment": "apps/v1",
+    "DaemonSet": "apps/v1",
+    "StatefulSet": "apps/v1",
+    "ReplicaSet": "apps/v1",
+    "Job": "batch/v1",
+    "CronJob": "batch/v1",
+    "StorageClass": "storage.k8s.io/v1",
+    "Ingress": "networking.k8s.io/v1",
+    "NetworkPolicy": "networking.k8s.io/v1",
+    "Lease": "coordination.k8s.io/v1",
+    "CustomResourceDefinition": "apiextensions.k8s.io/v1",
+}
+LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
+REMOVED = "<removed>"
+
+# The write tools do not change the objects in these namespaces.
+PROTECTED_NAMESPACES = {"kube-system", "kube-public", "kube-node-lease"}
+ScaleTarget = Literal["Deployment", "StatefulSet"]  # the kinds that k8s_scale changes
+MAX_REPLICAS = 10
 
 TEXT_LIMIT = 200  # characters of a literal search text
 
@@ -98,7 +147,7 @@ PRESSURE = ("cpu", "memory", "io")
 
 
 def ask(fn: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
-    """Call a ktest-api method for a tool, and log the call to stderr.
+    """Call a ktest-api method for a tool.
 
     Returns:
         The result of fn, as fn returns it.
@@ -106,9 +155,6 @@ def ask(fn: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
     Raises:
         ToolError: fn raises a ktest_api.Error. The agent gets its message. Other exceptions of fn
             pass through unchanged."""
-    owner = getattr(fn, "__self__", None)
-    where = f" on {owner.name}" if isinstance(owner, Node) else ""
-    print(f"call {getattr(fn, '__qualname__', fn)}{where} {args} {kwargs}", file=sys.stderr, flush=True)
     try:
         return fn(*args, **kwargs)
     except Error as e:
@@ -171,7 +217,7 @@ def at_most(limit: int, value: int, what: str) -> int:
     return value
 
 
-def file_refusal(path: str) -> str | None:
+def file_refusal(path: str, exclude_files: tuple[str, ...]) -> str | None:
     """Tell why node_file does not read the path.
 
     Returns:
@@ -183,32 +229,89 @@ def file_refusal(path: str) -> str | None:
         return "give an absolute path without '.', '..' or '//'"
     if not path.startswith(FILE_DIRS):
         return f"node_file reads only under {', '.join(FILE_DIRS)}"
-    if any(fnmatch.fnmatchcase(path.lower(), p) for p in SECRET_FILES):
-        return "the file can hold a secret"
+    if any(fnmatch.fnmatchcase(path.lower(), p) for p in exclude_files):
+        return "the profile of the server excludes the file"
+    if any(fnmatch.fnmatchcase(path, p) for p in STREAM_FILES):
+        return "the file does not end, or it holds kernel data"
     return None
 
 
-def not_secret(kind: str) -> str:
-    """Check that k8s_get and k8s_list may read the kind.
+def api_version(kind: str) -> str:
+    """Get the apiVersion of a kind that k8s_get and k8s_list read.
 
     Returns:
-        The kind, unchanged.
+        The apiVersion, for example "apps/v1".
 
     Raises:
-        ToolError: the kind is Secret (the case does not matter)."""
-    if kind.lower() in SECRET_KINDS:
-        raise ToolError(f"the tools do not read the kind {kind}")
-    return kind
+        ToolError: the kind is not in ReadKind (for example Secret)."""
+    found = API_VERSIONS.get(kind)
+    if found is None:
+        raise ToolError(f"the tools do not read the kind {kind}; the kinds: {', '.join(API_VERSIONS)}")
+    return found
+
+
+def redact(obj: dict[str, Any]) -> dict[str, Any]:
+    """Remove the values that can hold a secret from a Kubernetes object: the value of each env
+    variable (also in pod templates), the data of a ConfigMap (the keys stay), and the annotation
+    kubectl.kubernetes.io/last-applied-configuration.
+
+    Returns:
+        A copy of the object. The object of the caller does not change.
+
+    Raises:
+        Nothing."""
+    found = copy.deepcopy(obj)
+    remove_env_values(found)
+    annotations = (found.get("metadata") or {}).get("annotations")
+    if isinstance(annotations, dict):
+        annotations.pop(LAST_APPLIED, None)
+    if found.get("kind") == "ConfigMap":
+        for key in ("data", "binaryData"):
+            if isinstance(found.get(key), dict):
+                found[key] = {"keys": sorted(found[key])}
+    return found
+
+
+def remove_env_values(value: Any) -> None:
+    """Replace the value of each env variable in value with REMOVED: each "value" in a list under the
+    key "env". It changes value in place. Returns nothing. Raises nothing."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "env" and isinstance(item, list):
+                for var in item:
+                    if isinstance(var, dict) and "value" in var:
+                        var["value"] = REMOVED
+            else:
+                remove_env_values(item)
+    elif isinstance(value, list):
+        for item in value:
+            remove_env_values(item)
+
+
+def unprotected(namespace: str) -> str:
+    """Check that a write tool may change an object in the namespace.
+
+    Returns:
+        The namespace, unchanged.
+
+    Raises:
+        ToolError: the namespace is in PROTECTED_NAMESPACES."""
+    if namespace in PROTECTED_NAMESPACES:
+        raise ToolError(f"the write tools do not change objects in {namespace}")
+    return namespace
 
 
 class ReadTools:
     """The tools that only read. Each public method is a tool, and the server always offers it."""
 
-    def __init__(self, api: Platform, ci: concourse.Concourse | None = None) -> None:
-        """Keep the Platform, and the Concourse for ci_build_log (None: the server has no CI tool).
-        Raises nothing."""
+    def __init__(
+        self, api: Platform, ci: concourse.Concourse | None = None, exclude_files: tuple[str, ...] = ()
+    ) -> None:
+        """Keep the Platform, the Concourse for ci_build_log (None: the server has no CI tool), and the
+        globs of the files that node_file refuses. Raises nothing."""
         self.api = api
         self.ci = ci  # None: the server has no CI tool
+        self.exclude_files = exclude_files
 
     def _node(self, name: str) -> Node:
         """Returns the node with this name or address. Raises ToolError if the site has no such node."""
@@ -274,31 +377,35 @@ class ReadTools:
 
     def node_file(self, node: str, path: str) -> dict[str, Any]:
         """The content of a file on a node under /etc, /proc, /sys or /var/log. A sysctl is also a file.
-        The tool refuses files that can hold a secret (keys, kubeconfigs, /etc/shadow, ...). The
-        answer has at most 65536 characters: truncated tells if the file is longer.
+        The tool reads as the SSH user, without sudo. It refuses the files that the profile of the server
+        excludes (keys, kubeconfigs, /etc/shadow, ...) and files that do not end (/proc/kmsg, ...). The answer has at
+        most 65536 bytes: truncated tells if the file is longer.
 
         Returns:
-            exists=false if the file does not exist. Else exists=true, the real path, truncated and
-            the content.
+            exists=false if the file does not exist. Else exists=true, truncated and the content.
 
         Raises:
-            ToolError: the node is not in the site; the tool refuses the path or the real path after
-                the symlinks. A failure of ktest-api (SSH, a command, the API, the time) also gives a
-                ToolError with its message."""
-        n = self._node(node)
-        why = file_refusal(path)
+            ToolError: the node is not in the site; the tool refuses the path; the node refuses the
+                read (permission denied); the path is not a file that head can read. A failure of
+                ktest-api (SSH, the time) also gives a ToolError with its message."""
+        why = file_refusal(path, self.exclude_files)
         if why:
             raise ToolError(f"{path}: {why}")
-        real = ask(n.real_path, path)
-        if real is None:
-            return {"exists": False}
-        why = file_refusal(real)
-        if why:
-            raise ToolError(f"{path} is {real}: {why}")
-        content = ask(n.file, real)
-        if content is None:
-            return {"exists": False}
-        return {"exists": True, "path": real, "truncated": len(content) > FILE_LIMIT, "content": content[:FILE_LIMIT]}
+        n = self._node(node)
+        cmd = ["head", "-c", str(FILE_LIMIT + 1), "--", path]
+        res = ask(n.run, cmd, sudo=False, check=False, timeout=FILE_TIMEOUT)
+        if res.rc != 0:
+            if "No such file or directory" in res.stderr:
+                return {"exists": False}
+            if "Permission denied" in res.stderr:
+                raise ToolError(f"{n.name}: {path}: the node refuses: permission denied")
+            raise ToolError(f"{n.name}: {path}: head exited {res.rc}: {res.stderr.strip()[:500] or 'no output'}")
+        data = res.stdout.encode()
+        return {
+            "exists": True,
+            "truncated": len(data) > FILE_LIMIT,
+            "content": data[:FILE_LIMIT].decode(errors="ignore"),
+        }
 
     def node_processes(self, node: str, name: str = "") -> list[dict[str, Any]]:
         """The processes on a node whose command name contains name (literal; empty: all). Each has
@@ -480,49 +587,50 @@ class ReadTools:
                 also gives a ToolError with its message."""
         return as_dicts(ask(self._node(node).systemd.unit_timeline))
 
-    def k8s_get(self, api_version: str, kind: str, name: str, namespace: str | None = None) -> dict[str, Any] | None:
-        """One Kubernetes object. The tool does not read Secrets.
+    def k8s_get(self, kind: ReadKind, name: str, namespace: str | None = None) -> dict[str, Any] | None:
+        """One Kubernetes object of a kind in the list (no Secrets). The values of env variables, the data of
+        a ConfigMap (the keys stay) and the last-applied annotation are removed.
 
         Returns:
             The object, or null if it does not exist.
 
         Raises:
-            ToolError: the kind is Secret; a name has a wrong form; the API does not know the kind or
-                refuses the call. A failure of ktest-api (SSH, a command, the API, the time) also gives a
+            ToolError: the kind is not in the list; a name has a wrong form; the API does not know the
+                kind or refuses the call. A failure of ktest-api (the API, the time) also gives a
                 ToolError with its message."""
-        return ask(self.api.k8s.get, api_version, not_secret(kind), name, namespace)
+        found = ask(self.api.k8s.get, api_version(kind), kind, name, namespace)
+        return redact(found) if found is not None else None
 
     def k8s_list(
         self,
-        api_version: str,
-        kind: str,
+        kind: ReadKind,
         namespace: str | None = None,
         all_namespaces: bool = False,
         label_selector: str | None = None,
         field_selector: str | None = None,
         max_items: int = 100,
     ) -> dict[str, Any]:
-        """The Kubernetes objects of a kind, in one namespace or in all namespaces: the first max_items,
-        and the total. The tool does not read Secrets.
+        """The Kubernetes objects of a kind in the list (no Secrets), in one namespace or in all namespaces:
+        the first max_items, and the total. The values are removed as in k8s_get.
 
         Returns:
             total and the first max_items items. The items are empty if none matches.
 
         Raises:
-            ToolError: the kind is Secret; max_items is not from 1 to 500; the API does not know the
-                kind or refuses the call. A failure of ktest-api (SSH, a command, the API, the time) also
-                gives a ToolError with its message."""
+            ToolError: the kind is not in the list; max_items is not from 1 to 500; the API does not
+                know the kind or refuses the call. A failure of ktest-api (the API, the time) also gives
+                a ToolError with its message."""
         limit = at_most(MAX_ITEMS, max_items, "max_items")
         found = ask(
             self.api.k8s.list,
-            api_version,
-            not_secret(kind),
+            api_version(kind),
+            kind,
             namespace=namespace,
             all_namespaces=all_namespaces,
             label_selector=label_selector,
             field_selector=field_selector,
         )
-        return {"total": len(found), "items": list(found)[:limit]}
+        return {"total": len(found), "items": [redact(i) for i in found[:limit]]}
 
     def k8s_logs(
         self, namespace: str, pod: str, container: str | None = None, tail: int = 200, previous: bool = False
@@ -697,15 +805,17 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
 - First checks: k8s_nodes and k8s_events for the cluster; node_kernel_problems, node_journal_boots, node_resources,
   node_filesystems and node_certificates for a node. Times are Unix seconds unless a tool tells else.
 - Network: node_interfaces, node_iptables. Containers without the API: node_containers.
-- Objects: k8s_pods, k8s_get, k8s_list (no Secrets). Files and sysctls: node_file (under /etc, /proc, /sys, /var/log).
+- Objects: k8s_pods, k8s_get, k8s_list (a fixed list of kinds, no Secrets; env values and ConfigMap data are
+  removed). Files and sysctls: node_file (under /etc, /proc, /sys, /var/log), if the server offers it.
 - CI: ci_build_log gives the log of a Concourse build, if the server has a Concourse.
-- A tool that changes the site exists only if the operator allowed it, for example k8s_rollout_restart.
+- A tool that changes the site exists only in the profile k8s-write, for example k8s_rollout_restart.
   Use it only when the user asks for that change."""
 
 
-class WriteTools:
-    """The tools that change the site. Each public method is a tool. The server offers it only if
-    --allow-write names it. A write tool does one narrow change."""
+class K8sWriteTools:
+    """The tools that change Kubernetes objects. Each public method is a tool. The server offers them only
+    in the profile k8s-write. A write tool does one narrow change. The tools do not change objects in
+    PROTECTED_NAMESPACES."""
 
     def __init__(self, api: Platform) -> None:
         """Keep the Platform. Raises nothing."""
@@ -713,17 +823,61 @@ class WriteTools:
 
     def k8s_rollout_restart(self, kind: RestartKind, name: str, namespace: str) -> dict[str, str]:
         """Restart the pods of a Deployment, StatefulSet or DaemonSet, as `kubectl rollout restart`
-        does: the controller replaces each pod in turn. A restart has no undo.
+        does: the controller replaces each pod in turn. A restart has no undo. The tool does not restart
+        objects in kube-system, kube-public and kube-node-lease.
 
         Returns:
             The restarted object as kind/namespace/name.
 
         Raises:
-            ToolError: the object does not exist; a name has a wrong form; the API refuses the call.
-                A failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its
-                message."""
-        ask(self.api.k8s.rollout_restart, kind, name, namespace)
+            ToolError: the namespace is protected; the object does not exist; a name has a wrong form;
+                the API refuses the call. A failure of ktest-api (the API, the time) also gives a
+                ToolError with its message."""
+        ask(self.api.k8s.rollout_restart, kind, name, unprotected(namespace))
         return {"restarted": f"{kind}/{namespace}/{name}"}
+
+    def k8s_scale(self, kind: ScaleTarget, name: str, namespace: str, replicas: int) -> dict[str, Any]:
+        """Set the replicas of a Deployment or a StatefulSet: 0 to 10. The tool does not scale objects in
+        kube-system, kube-public and kube-node-lease.
+
+        Returns:
+            The object as kind/namespace/name, and the new replicas.
+
+        Raises:
+            ToolError: the namespace is protected; replicas is not from 0 to 10; the object does not
+                exist; a name has a wrong form; the API refuses the call. A failure of ktest-api (the
+                API, the time) also gives a ToolError with its message."""
+        if kind not in ("Deployment", "StatefulSet"):
+            raise ToolError(f"k8s_scale changes a Deployment or a StatefulSet, not {kind}")
+        if not 0 <= replicas <= MAX_REPLICAS:
+            raise ToolError(f"replicas must be from 0 to {MAX_REPLICAS}")
+        ask(self.api.k8s.scale, kind, name, unprotected(namespace), replicas)
+        return {"scaled": f"{kind}/{namespace}/{name}", "replicas": replicas}
+
+    def k8s_cordon(self, node: str) -> dict[str, str]:
+        """Stop new pods on a node (kubectl cordon). The pods on the node stay. node is the name of the
+        Node object.
+
+        Returns:
+            The node.
+
+        Raises:
+            ToolError: the node is not in the API; the name has a wrong form; the API refuses the call.
+                A failure of ktest-api (the API, the time) also gives a ToolError with its message."""
+        ask(self.api.k8s.cordon, node)
+        return {"cordoned": node}
+
+    def k8s_uncordon(self, node: str) -> dict[str, str]:
+        """Let new pods run on a node again (kubectl uncordon). node is the name of the Node object.
+
+        Returns:
+            The node.
+
+        Raises:
+            ToolError: the node is not in the API; the name has a wrong form; the API refuses the call.
+                A failure of ktest-api (the API, the time) also gives a ToolError with its message."""
+        ask(self.api.k8s.uncordon, node)
+        return {"uncordoned": node}
 
 
 def tool_names(cls: type) -> list[str]:
@@ -741,34 +895,148 @@ READ_HINT = ToolAnnotations(read_only_hint=True)
 WRITE_HINT = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False)
 
 
-def check_write_tools(names: list[str]) -> None:
-    """Check that each name is a tool of WriteTools.
+# The files that can hold a secret: keys, kubeconfigs, password files. Each profile names its
+# exclude_files; node_file reads only the exclude_files of its profile.
+SECRET_GLOBS = (
+    "/etc/shadow*",
+    "/etc/gshadow*",
+    "/etc/sudoers*",
+    "/etc/ssh/*key*",
+    "/etc/kubernetes/*.conf",
+    "/proc/kcore",
+    "/proc/*/environ",
+    "/proc/*/mem",
+    "/proc/*/root*",
+    "/proc/*/cwd*",
+    "/proc/*/fd/*",
+    "/proc/*/map_files/*",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
+    "*secret*",
+    "*token*",
+    "*password*",
+    "*credential*",
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class Profile:
+    """The tools of a server: the tool classes, and the globs of the files that node_file refuses (on
+    the normalized path that the agent gives, in lower case)."""
+
+    tools: tuple[type, ...]
+    exclude_files: tuple[str, ...]
+
+
+PROFILES: dict[str, Profile] = {
+    "read": Profile(
+        tools=(ReadTools,),
+        exclude_files=SECRET_GLOBS,
+    ),
+    "k8s-write": Profile(
+        tools=(ReadTools, K8sWriteTools),
+        exclude_files=SECRET_GLOBS,
+    ),
+}
+
+# The hint and the name of each tool class.
+HINTS: dict[type, ToolAnnotations] = {ReadTools: READ_HINT, K8sWriteTools: WRITE_HINT}
+CATEGORIES: dict[type, str] = {ReadTools: "read", K8sWriteTools: "k8s-write"}
+
+AUDIT_LIMIT = 200  # characters of the arguments in the log line of a call
+
+
+class AuditedServer(MCPServer):
+    """An MCPServer that writes one log line for each call of a tool: the tool, the arguments (at most
+    200 characters, as JSON), the profile, the outcome and the characters of the answer."""
+
+    def __init__(self, profile: str) -> None:
+        """Make the server for the profile. It has no tools yet. Raises nothing."""
+        super().__init__("ktest-mcp", instructions=INSTRUCTIONS)
+        self.profile = profile
+
+    @override
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None) -> Any:
+        """Call the tool, as MCPServer does, and log the call.
+
+        Returns:
+            The result of MCPServer.call_tool.
+
+        Raises:
+            ToolError: as MCPServer.call_tool. The log line tells "error" then."""
+        outcome, size = "error", 0
+        try:
+            result = await super().call_tool(name, arguments, context)
+            outcome, size = "ok", answer_size(result)
+            return result
+        finally:
+            args = json.dumps(arguments, default=str)[:AUDIT_LIMIT]
+            log.info("call %s %s profile=%s %s size=%d", name, args, self.profile, outcome, size)
+
+
+def answer_size(result: Any) -> int:
+    """Count the characters of the text of a tool result.
+
+    Returns:
+        The sum of the text of each content item, 0 if the result has no content.
 
     Raises:
-        ValueError: a name is not a tool of WriteTools. The message lists the write tools."""
-    unknown = sorted(set(names) - set(tool_names(WriteTools)))
-    if unknown:
-        raise ValueError(f"no write tool {', '.join(unknown)}; the write tools: {', '.join(tool_names(WriteTools))}")
+        Nothing."""
+    content = result.content if isinstance(result, CallToolResult) else []
+    return sum(len(getattr(c, "text", "") or "") for c in content)
 
 
-def build(read: ReadTools, write: WriteTools, allow_write: list[str] | None = None) -> MCPServer:
-    """Make the server with each tool of ReadTools, and the tools of WriteTools in allow_write. Without a
-    Concourse: no ci_build_log.
+def build(profile: str, api: Platform, ci: concourse.Concourse | None = None) -> MCPServer:
+    """Make the server with the tools of the profile. Without a Concourse: no ci_build_log. It logs the
+    count of the tools.
 
     Returns:
         The MCPServer. It does not run yet.
 
     Raises:
-        ValueError: allow_write has a name that is not a write tool."""
-    allowed = allow_write or []
-    check_write_tools(allowed)
-    server = MCPServer("ktest-mcp", instructions=INSTRUCTIONS)
-    for name in tool_names(ReadTools):
-        if name != "ci_build_log" or read.ci is not None:
-            server.add_tool(getattr(read, name), annotations=READ_HINT)
-    for name in allowed:
-        server.add_tool(getattr(write, name), annotations=WRITE_HINT)
+        KeyError: the profile is not in PROFILES."""
+    chosen = PROFILES[profile]
+    objects: dict[type, object] = {
+        ReadTools: ReadTools(api, ci, chosen.exclude_files),
+        K8sWriteTools: K8sWriteTools(api),
+    }
+    skip = set() if ci is not None else {"ci_build_log"}
+    server = AuditedServer(profile)
+    counts = []
+    for cls in chosen.tools:
+        names = [n for n in tool_names(cls) if n not in skip]
+        for name in names:
+            server.add_tool(getattr(objects[cls], name), annotations=HINTS[cls])
+        counts.append(f"{len(names)} {CATEGORIES[cls]}")
+    total = sum(int(c.split()[0]) for c in counts)
+    log.info("profile %s: %d tools (%s)", profile, total, ", ".join(counts))
     return server
+
+
+def open_platform(a: argparse.Namespace) -> Platform:
+    """Open the Platform of the site from the options. In the profile read, its Kubernetes client is
+    read-only.
+
+    Returns:
+        The Platform.
+
+    Raises:
+        NotFound: the kubeconfig or the inventory does not exist.
+        KubeError: the kubeconfig is not valid.
+        AnsibleError: the inventory is not valid.
+        Unreachable: the cluster does not answer.
+        WaitTimeout: the cluster does not answer in time."""
+    return Platform(
+        inventory=a.inventory,
+        ssh_key=a.ssh_key,
+        kubeconfig=a.kubeconfig,
+        context=a.context,
+        user=a.user,
+        share_connections=True,
+        read_only=a.profile == "read",
+    )
 
 
 def main() -> None:
@@ -791,18 +1059,13 @@ def main() -> None:
     parser.add_argument("--concourse-user", default="ktest", help="a local Concourse user that can only read")
     parser.add_argument("--concourse-team", default="main")
     parser.add_argument(
-        "--allow-write",
-        action="append",
-        default=[],
-        metavar="TOOL",
-        help="offer this write tool; give it once for each tool (default: none). The write tools: "
-        + ", ".join(tool_names(WriteTools)),
+        "--profile",
+        choices=list(PROFILES),
+        default="read",
+        help="the tools of the server (default: read). read: only reads, with a read-only Kubernetes client. "
+        "k8s-write: also " + ", ".join(tool_names(K8sWriteTools)),
     )
     a = parser.parse_args()
-    try:
-        check_write_tools(a.allow_write)
-    except ValueError as e:
-        parser.error(str(e))
     ci = None
     if a.concourse_url:
         password = os.environ.get("CONCOURSE_PASSWORD")
@@ -810,13 +1073,6 @@ def main() -> None:
             parser.error("--concourse-url needs the environment variable CONCOURSE_PASSWORD")
         ci = concourse.Concourse(a.concourse_url, a.concourse_user, password, team=a.concourse_team)
     # stdout carries the MCP messages, so the log goes to stderr.
-    logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
-    with Platform(
-        inventory=a.inventory,
-        ssh_key=a.ssh_key,
-        kubeconfig=a.kubeconfig,
-        context=a.context,
-        user=a.user,
-        share_connections=True,
-    ) as api:
-        build(ReadTools(api, ci), WriteTools(api), a.allow_write).run("stdio")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    with open_platform(a) as api:
+        build(a.profile, api, ci).run("stdio")

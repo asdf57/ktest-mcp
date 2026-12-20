@@ -99,4 +99,4 @@ pythonpath = ["src", "tests"]
 
 [tool.coverage.report]
 skip_empty = true
-fail_under = 91  # the coverage now. Increase it when you add tests.
+fail_under = 95  # the coverage now. Increase it when you add tests.
