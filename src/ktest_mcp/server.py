@@ -34,6 +34,7 @@ import os
 import time
 from typing import Any, override
 
+import anyio
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
@@ -45,7 +46,7 @@ from .http import http_address, http_app, loopback, read_token
 from .limits import NodeLocks, RateLimit
 from .profiles import PROFILES, Profile
 from .pages import PAGE_TOOL, Pager, Reply
-from .probe import ProbeTools
+from .probe import ProbeTools, probe_nodes
 from .tools import INSTRUCTIONS, ReadTools, tool_names
 
 log = logging.getLogger("ktest_mcp")
@@ -57,6 +58,8 @@ READ_HINT = ToolAnnotations(read_only_hint=True)
 HINTS: dict[type, ToolAnnotations] = {ReadTools: READ_HINT, ProbeTools: READ_HINT}
 
 CATEGORIES: dict[type, str] = {ReadTools: "read", ProbeTools: "probe"}
+
+PROBE_TOOLS = frozenset(tool_names(ProbeTools))
 
 # Not a size of an answer (thus not in Bounds): the characters of each argument value in the log line of a call.
 AUDIT_VALUE = 60
@@ -77,6 +80,8 @@ class AuditedServer(MCPServer):
     - A node tool (node_*) runs alone on its node. The calls for one node wait for each other.
     - The lock is the lock of the node that the Platform finds. A name and an address of one node share one lock.
     - A name that is not a node gets no lock. The tool refuses it.
+    - A probe takes the locks of the nodes of its two pods, sorted by name, after it finds the pods in the
+      Kubernetes API. Thus two probes cannot wait for each other in a circle.
     - Each reply is one JSON text block (Pager.reply). A large answer goes in pages."""
 
     def __init__(self, profile: str, api: Platform, pager: Pager, rate_limit: RateLimit | None = None) -> None:
@@ -99,10 +104,13 @@ class AuditedServer(MCPServer):
         """Get the nodes whose locks a call takes, in the order to take them.
 
         Returns:
-            A node tool: its node. Else, or for a name that is not a node: [].
+            A probe: the nodes of its two pods, sorted. A node tool: its node. Else, or for a name that is not
+            a node: [].
 
         Raises:
-            Nothing."""
+            ToolError: a probe cannot find a pod (probe_nodes)."""
+        if name in PROBE_TOOLS:
+            return await anyio.to_thread.run_sync(probe_nodes, self.api, arguments)
         node = arguments.get("node")
         found = self.api.node(node) if name.startswith("node_") and isinstance(node, str) else None
         return [found.name] if found is not None else []

@@ -25,7 +25,7 @@ from ktest_mcp.profiles import PROFILES, Bounds, Profile
 from ktest_mcp.redact import REMOVED, api_version, redact
 from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
 from ktest_mcp.pages import HEADER, PAGE_TOOL
-from ktest_mcp.probe import ProbeTools
+from ktest_mcp.probe import ProbeTools, probe_nodes
 from ktest_mcp.tools import ReadTools, ask, event_row, node_row, plain, tool_names
 
 READ_NAMES = set(tool_names(ReadTools))
@@ -752,6 +752,37 @@ class NodeLockTest(unittest.TestCase):
                 call(server, "node_journal_boots", {"node": name})
         self.assertEqual(server.node_locks.locks, {})
         self.assertIsInstance(server.node_locks, NodeLocks)
+
+
+class ProbeLockTest(unittest.TestCase):
+    def test_a_probe_locks_the_nodes_of_both_pods_sorted(self) -> None:
+        api = mock.Mock()
+        pods = {
+            "a": {
+                "metadata": {"name": "a", "namespace": "ns"},
+                "spec": {"nodeName": "w2"},
+                "status": {"podIPs": [{"ip": "10.0.0.2"}]},
+            },
+            "b": {
+                "metadata": {"name": "b", "namespace": "ns"},
+                "spec": {"nodeName": "w1"},
+                "status": {"podIPs": [{"ip": "10.0.0.1"}]},
+            },
+        }
+        api.k8s.get.side_effect = lambda _v, _k, name, _ns: pods.get(name)
+        nodes = {"w1": mock.Mock(), "w2": mock.Mock()}
+        nodes["w1"].name, nodes["w2"].name = "w1", "w2"
+        api.node.side_effect = nodes.get
+        args = {"from_namespace": "ns", "from_pod": "a", "to_namespace": "ns", "to_pod": "b"}
+        self.assertEqual(probe_nodes(api, args), ["w1", "w2"])
+        with self.assertLogs("ktest_mcp"):
+            server = build("diagnose", DIAGNOSE, api)
+        assert isinstance(server, AuditedServer)
+        self.assertEqual(asyncio.run(server.lock_names("pod_path", args)), ["w1", "w2"])
+        self.assertEqual(probe_nodes(api, dict(args, to_pod="a")), ["w2"])
+        self.assertEqual(probe_nodes(api, dict(args, to_pod=3)), [])
+        with self.assertRaisesRegex(ToolError, "no pod ns/c"):
+            probe_nodes(api, dict(args, to_pod="c"))
 
 
 class LimitTest(unittest.TestCase):

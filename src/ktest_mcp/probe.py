@@ -32,16 +32,8 @@ class ProbeTools:
         self.api = api
 
     def _pod(self, namespace: str, name: str) -> tuple[Pod, str]:
-        """Returns the pod and its first IPv4 address, from the API. Raises ToolError if the pod does not
-        exist or has no IPv4 address, or if the API call fails."""
-        found = ask(self.api.k8s.get, "v1", "Pod", name, namespace)
-        if found is None:
-            raise ToolError(f"no pod {namespace}/{name}")
-        pod = ask(Pod.from_raw, found)
-        address = next((ip for ip in pod.ips if ":" not in ip), None)
-        if address is None:
-            raise ToolError(f"pod {namespace}/{name} has no IPv4 address")
-        return pod, address
+        """Returns the pod and its first IPv4 address: find_pod(). Raises ToolError as find_pod()."""
+        return find_pod(self.api, namespace, name)
 
     def pod_probe(
         self, from_namespace: str, from_pod: str, to_namespace: str, to_pod: str, mtu: int | None = None
@@ -90,6 +82,47 @@ class ProbeTools:
         far = ask(self.api.pod_netns, target)
         result = ask(netns.probe(net.Target(far, address)).run)
         return probe_row(source, target, address, result)
+
+
+def find_pod(api: Platform, namespace: str, name: str) -> tuple[Pod, str]:
+    """Get a pod and its first IPv4 address from the API.
+
+    Returns:
+        The pod and the address.
+
+    Raises:
+        ToolError: the pod does not exist or has no IPv4 address; the API call fails."""
+    found = ask(api.k8s.get, "v1", "Pod", name, namespace)
+    if found is None:
+        raise ToolError(f"no pod {namespace}/{name}")
+    pod = ask(Pod.from_raw, found)
+    address = next((ip for ip in pod.ips if ":" not in ip), None)
+    if address is None:
+        raise ToolError(f"pod {namespace}/{name} has no IPv4 address")
+    return pod, address
+
+
+def probe_nodes(api: Platform, arguments: dict[str, Any]) -> list[str]:
+    """Get the nodes of the site that a probe uses: the nodes of its two pods. The server takes the lock of
+    each, in this order. Thus two probes cannot wait for each other in a circle.
+
+    Returns:
+        The names of the nodes, sorted, each one time. [] if a pod name is not a str (the tool then refuses
+        the arguments). A node that is not in the site has no name in the list.
+
+    Raises:
+        ToolError: as find_pod()."""
+    keys = (("from_namespace", "from_pod"), ("to_namespace", "to_pod"))
+    pairs = [(arguments.get(ns), arguments.get(name)) for ns, name in keys]
+    names = set()
+    for namespace, name in pairs:
+        if not isinstance(namespace, str) or not isinstance(name, str):
+            return []
+        pod, _ = find_pod(api, namespace, name)
+        node = ask(api.node, pod.node) if pod.node else None
+        if node is not None:
+            names.add(node.name)
+    return sorted(names)
 
 
 def probe_row(source: Pod, target: Pod, address: str, result: ProbeResult) -> dict[str, Any]:

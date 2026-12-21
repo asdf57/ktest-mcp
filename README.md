@@ -797,6 +797,9 @@ See [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.m
 - A second call for the same node waits until the first call ends.
 - A name and an address of one node share one lock.
 - A name that is not a node of the site gets no lock. The tool refuses it.
+- A probe takes the locks of the nodes of its two pods.
+  It finds the pods in the Kubernetes API first.
+  Then it takes the locks sorted by node name. Thus two probes cannot wait for each other in a circle.
 
 ### What the server does not remove
 
