@@ -792,7 +792,7 @@ class RefusalTest(unittest.TestCase):
         api = mock.Mock()
         api.node.return_value.journal.entries.return_value = Journal()
         ReadTools(api, READ).node_journal("n1", match="a.b (c)")
-        self.assertEqual(api.node.return_value.journal.entries.call_args.kwargs["grep"], r"a\.b\ \(c\)")
+        self.assertEqual(api.node.return_value.journal.entries.call_args.kwargs["match"], r"a\.b\ \(c\)")
 
     def test_tail_is_tail_in_node_journal_and_node_kernel_problems(self) -> None:
         api = mock.Mock()
@@ -983,7 +983,7 @@ class LimitTest(unittest.TestCase):
         self.assertEqual(read.k8s_pods(limit=5), {"truncated": False, "items": []})
         self.assertEqual(read.k8s_events(), {"truncated": False, "items": []})
         api.k8s.nodes.assert_called_once_with(limit=2, raw=False)
-        api.k8s.pods.assert_called_once_with(namespace=None, selector=None, node=None, limit=5, raw=False)
+        api.k8s.pods.assert_called_once_with(namespace=None, label_selector=None, node=None, limit=5, raw=False)
         api.k8s.events.assert_called_once_with(
             namespace=None, object_name=None, warnings_only=False, limit=READ.bounds.list_items, raw=False
         )

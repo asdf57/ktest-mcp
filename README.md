@@ -316,7 +316,7 @@ The tools give the bound to ktest-api as a size parameter, so less data comes fr
 | `k8s_list` | `limit` | `list_items` | `kind`, `namespace`, `all_namespaces`, `label_selector`, `field_selector` |
 | `k8s_events` | `limit` | `list_items` | `namespace`, `object_name`, `warnings_only` |
 | `k8s_nodes` | `limit` | `list_items` | - |
-| `k8s_pods` | `limit` | `list_items` | `namespace`, `selector`, `node` |
+| `k8s_pods` | `limit` | `list_items` | `namespace`, `label_selector`, `node` |
 | `k8s_workloads` | `limit` | `list_items` | `kind`, `namespace` |
 | `k8s_top_nodes` | - | `list_items` (the nodes) | - |
 | `k8s_top_pods` | `limit` (after the sort) | `list_items` (the nodes, and the pods) | `node`, `namespace` |

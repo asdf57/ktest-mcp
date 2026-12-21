@@ -94,7 +94,9 @@ class ItemsTest(unittest.TestCase):
             pager().reply("k8s_get", {"spec": "x" * 1100})
 
     def test_an_answer_over_cache_bytes_names_the_filters(self) -> None:
-        with self.assertRaisesRegex(ToolError, "k8s_pods: the answer is larger than the bound cache_bytes.*selector"):
+        with self.assertRaisesRegex(
+            ToolError, "k8s_pods: the answer is larger than the bound cache_bytes.*label_selector"
+        ):
             pager(cache_bytes=3000).reply("k8s_pods", {"items": ["x" * 100] * 60})
 
 
@@ -146,7 +148,7 @@ class HintTest(unittest.TestCase):
 
     def test_the_hints(self) -> None:
         many = [{"n": i} for i in range(200)]
-        self.assertTrue(self.hint("k8s_pods", {"items": many}).startswith("Narrow with namespace, selector"))
+        self.assertTrue(self.hint("k8s_pods", {"items": many}).startswith("Narrow with namespace, label_selector"))
         self.assertIn("result_page(cursor, page)", self.hint("k8s_pods", {"items": many}))
         events = self.hint("k8s_events", {"truncated": False, "items": many})
         self.assertEqual(events, "Narrow with namespace or object_name")

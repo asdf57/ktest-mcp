@@ -57,7 +57,7 @@ FILTERS: dict[str, tuple[str, ...]] = {
     "k8s_list": ("namespace", "label_selector", "field_selector", "limit"),
     "k8s_events": ("namespace", "object_name", "warnings_only", "limit"),
     "k8s_nodes": ("limit",),
-    "k8s_pods": ("namespace", "selector", "node", "limit"),
+    "k8s_pods": ("namespace", "label_selector", "node", "limit"),
     "k8s_workloads": ("kind", "namespace", "limit"),
     "k8s_logs": ("tail", "since", "until", "match", "context"),
     "node_container_logs": ("tail", "since", "until", "match", "context"),

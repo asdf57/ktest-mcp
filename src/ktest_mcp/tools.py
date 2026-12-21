@@ -309,7 +309,7 @@ class ReadTools:
         j = ask(
             self._node(node).journal.entries,
             units=units,
-            grep=re.escape(match) if match else None,
+            match=re.escape(match) if match else None,
             boot=boot,
             since=since,
             until=until,
@@ -1031,7 +1031,7 @@ class ReadTools:
     def k8s_pods(
         self,
         namespace: str | None = None,
-        selector: str | None = None,
+        label_selector: str | None = None,
         node: str | None = None,
         limit: int | None = None,
         include_raw: bool = False,
@@ -1043,18 +1043,25 @@ class ReadTools:
         example OOMKilled), the restarts, the requests and the limits. The API sends only the first `limit`
         pods. Bound: the list_items of the profile; a larger value or no value gives it. include_raw=true adds
         raw to each item: the API object, with the values removed as in k8s_get.
-        Filters: namespace, selector, node, limit.
+        Filters: namespace, label_selector, node, limit.
 
         Returns:
             truncated (true if the limit cut the list: the API has more) and the items.
             The items are empty if none matches.
 
         Raises:
-            ToolError: limit is less than 1; a namespace, a selector or a node name has a wrong form; the
+            ToolError: limit is less than 1; a namespace, a label_selector or a node name has a wrong form; the
                 API refuses the call. A failure of ktest-api (the API, the time) also gives a
                 ToolError with its message."""
         size = bound(limit, self.profile.bounds.list_items, "limit")
-        pods = ask(self.api.k8s.pods, namespace=namespace, selector=selector, node=node, limit=size, raw=include_raw)
+        pods = ask(
+            self.api.k8s.pods,
+            namespace=namespace,
+            label_selector=label_selector,
+            node=node,
+            limit=size,
+            raw=include_raw,
+        )
         return {"truncated": pods.truncated, "items": [api_row(plain(p), p.raw) for p in pods]}
 
     def k8s_workloads(
