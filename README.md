@@ -17,23 +17,31 @@ The server is the only access of the agent to the site.
 
 ## Architecture
 
-```mermaid
-flowchart LR
-  you([You]) --> agent
-
-  subgraph A [Agent container]
-    agent["MCP client<br/>ktest-mcp tools only<br/>no SSH key"]
-  end
-
-  subgraph M [ktest-mcp container]
-    server["ktest-mcp<br/>profile: read"] --> api["ktest-api<br/>enforces Limits"]
-    secrets["Secrets<br/>SSH key, kubeconfig"] -.-> api
-  end
-
-  agent -->|MCP + token| server
-  agent -->|HTTPS| model[Model API]
-  api -->|SSH: fixed commands| nodes[Nodes]
-  api -->|HTTPS: reads| kube[Kubernetes API]
+```text
+                 You
+                 │
+                 ▼
+┌─ Agent container ───────────────┐
+│ MCP client                      │
+│ only the ktest-mcp tools        │──── HTTPS ───► Model API
+│ no SSH key, no kubeconfig       │
+└────────────────┬────────────────┘
+                 │ MCP over HTTP, with a token
+                 │ (an internal network)
+                 ▼
+┌─ ktest-mcp container ───────────────────────┐
+│ ktest-mcp      profile: read or diagnose    │
+│     │                                       │
+│     ▼                                       │
+│ ktest-api      enforces the Limits          │
+│     ▲                                       │
+│     ┆ reads                                 │
+│ Secrets        SSH key, known_hosts,        │
+│                kubeconfig, inventory        │
+└──────┬────────────────────────┬─────────────┘
+       │ SSH: fixed commands    │ HTTPS: read requests
+       ▼                        ▼
+     Nodes                Kubernetes API
 ```
 
 - The agent is Claude Code or another MCP client. It has only the ktest-mcp tools.
