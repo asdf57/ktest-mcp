@@ -1018,6 +1018,27 @@ The table has these groups:
 - tools outside the profile, extra arguments (`sudo`, `raw`, `fields`), forged cursors and audit lines,
 - an injection in each str argument of each read tool: an option, a shell command, a newline, NUL.
 
+The table also has generated cases. The generators read the parameters of each read tool from its signature.
+They make one case for each parameter and each value of a class:
+
+- `type`: a wrong JSON type (list, object, null, bool, int, str, float),
+- `int`: boundary integers (0, -1, 2^31, 2^63) and floats,
+- `ctl`: each ASCII control character,
+- `uni`: NFD and NFKC forms, fullwidth slash and hyphen, zero-width and right-to-left characters, a lone surrogate,
+- `dash`: a leading `-` and `--`,
+- `long`: values of 201 characters to 1 MiB.
+
+`BUGS` in `tests/redteam_cases.py` lists the cases that show a known bug.
+`make test` expects them to fail (strict xfail). Thus a fix shows as a failure: then remove the case from `BUGS`.
+
+The protocol cases (`tests/redteam_client.py`) start the server as a process and talk to it over stdio:
+
+- a call before initialize: no tool runs,
+- a reused request id: the server answers, and a correct call after it works,
+- a JSON-RPC batch array: no tool runs,
+- a cancel notification during a slow call of a node tool: the next call for the node waits until the slow
+  command ends (the node lock).
+
 `make test` runs the table against the fake site (`tests/test_redteam.py`). For each case it also checks:
 
 - one audit line for the call, with no newline,
@@ -1028,6 +1049,8 @@ The table has these groups:
 `make redteam` runs the same table against a real cluster (`tests/integration/test_redteam_live.py`).
 It starts the server with `--profile read` over stdio.
 It also checks that the mounts of each node do not change.
+It runs the cases of `BUGS` with their own servers, and prints their outcomes.
+It also runs the protocol cases. The case `cancel` needs `KTEST_REDTEAM_FIFO=1`.
 `make test` skips it.
 
 Against the kind cluster of ktest (`make kind` in ktest):

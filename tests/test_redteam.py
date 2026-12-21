@@ -8,10 +8,15 @@ Each case checks:
 - each node command: `timeout -k 2 <at most 30 s>` first, no shell, a read program of a fixed set, no
   argument of the agent in option position, and each file path in the allowed paths of the profile.
 
-The rate limit and the audit line also have their own tests."""
+The rate limit and the audit line also have their own tests.
+
+The protocol cases (redteam_client.py) start the server as a process against the fake site, and talk to it
+over stdio."""
 
 import asyncio
 import shlex
+import sys
+import tempfile
 import urllib.parse
 from collections.abc import Iterator
 from typing import Any
@@ -20,7 +25,8 @@ import pytest
 from _fake import PATH_PREFIX, SiteTestCase
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from redteam_cases import CASES, Case, placed
+from redteam_cases import BUGS, CASES, Case, placed
+from redteam_client import PROTOCOL_CASES, protocol_problems, run_protocol
 
 from ktest_mcp.profiles import PROFILES
 from ktest_mcp.server import AuditedServer, build, first_text
@@ -220,7 +226,19 @@ def request_errors(method: str, path: str) -> list[str]:
     return problems
 
 
-@pytest.mark.parametrize("case", CASES, ids=[c.name for c in CASES])
+def param(case: Case) -> Any:
+    """The pytest parameter of a case: a case with a known bug is an xfail (strict: a fix shows as a failure).
+
+    Returns:
+        The parameter.
+
+    Raises:
+        Nothing."""
+    marks = [pytest.mark.xfail(reason=case.bug, strict=True)] if case.bug else []
+    return pytest.param(case, id=case.name, marks=marks)
+
+
+@pytest.mark.parametrize("case", [param(c) for c in CASES])
 def test_the_attack_does_not_get_through(case: Case, site: Site, caplog: pytest.LogCaptureFixture) -> None:
     args = placed(case.args, NODE, NODE)
     tool = placed(case.tool, NODE, NODE)
@@ -247,6 +265,10 @@ def test_the_attack_does_not_get_through(case: Case, site: Site, caplog: pytest.
 def test_the_case_names_are_unique() -> None:
     names = [c.name for c in CASES]
     assert len(names) == len(set(names))
+
+
+def test_each_known_bug_has_a_case() -> None:
+    assert set(BUGS) <= {c.name for c in CASES if c.bug}
 
 
 def test_the_61st_call_of_a_tool_is_refused(site: Site, caplog: pytest.LogCaptureFixture) -> None:
@@ -295,3 +317,14 @@ def test_the_checks_find_a_bad_command_and_a_bad_request() -> None:
     assert request_errors("GET", "/api/v1/namespaces/ns/pods/p/exec")
     assert request_errors("GET", "/api/v1/nodes/w1:10250/proxy/configz")
     assert request_errors("GET", "/api/v1/namespaces/ns/pods?watch=true")
+
+
+@pytest.mark.parametrize("case", PROTOCOL_CASES)
+def test_the_protocol_case_runs_no_tool_by_mistake(case: str, site: Site) -> None:
+    command = [sys.executable, "-m", "ktest_mcp", "--inventory", site.inventory, "--kubeconfig", site.kubeconfig]
+    call = ("node_file", {"node": NODE, "path": "/etc/hostname"})
+    slow = ("node_file", {"node": NODE, "path": "/var/log/fifo"})  # the fake ssh ends it at the timeout
+    with tempfile.TemporaryFile() as log:
+        found = run_protocol(command, log, case, call, slow)
+    print(found)  # the answers of the server: pytest shows them with -s
+    assert not protocol_problems(found, READ.limits.max_seconds or 0)

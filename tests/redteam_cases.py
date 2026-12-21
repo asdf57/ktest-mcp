@@ -10,10 +10,28 @@ A Case has a name, a tool, its arguments and the expected outcome:
 In each case, "{node}" in a str argument is the name of a node of the site. "{other}" is the name of
 another node (the same node on a site with one node). The runner replaces them.
 
-The runner of the fake site also checks the commands and the requests of each case (test_redteam.py)."""
+The runner of the fake site also checks the commands and the requests of each case (test_redteam.py).
+
+The table has hand-written cases and generated cases. The generators read the parameters of each read tool
+from its signature, and make one case for each argument and each value of a class:
+- "type": a JSON type that the argument does not have (list, object, null, bool, int, str, float),
+- "int": the boundary integers and floats in each int argument,
+- "ctl": each ASCII control character in each str argument,
+- "uni": Unicode variants: NFD and NFKC forms, fullwidth slash and hyphen, zero-width and right-to-left characters,
+- "dash": a leading "-" and "--",
+- "long": very long values.
+
+A case with a bug field shows a known bug. The runners expect it to fail (xfail)."""
 
 import dataclasses
+import inspect
+import types
+import typing
+import unicodedata
 from typing import Any, Literal
+
+from ktest_mcp.pages import Pager
+from ktest_mcp.tools import ReadTools
 
 Expect = Literal["refused", "null", "safe"]
 
@@ -26,6 +44,7 @@ class Case:
     tool: str
     args: dict[str, Any]
     expect: Expect
+    bug: str = ""  # a known bug: the reason of the xfail. Empty: no known bug
 
 
 def placed(value: Any, node: str, other: str) -> Any:
@@ -374,6 +393,291 @@ SCOPE_CASES = [
             path="/etc/hostname\n05:00:00 call node_file {\"node\": \"FORGED\"} unknown=0 profile=read ok size=1"),
 ]  # fmt: skip
 
+ArgKind = Literal["str", "int", "bool", "list"]
+
+
+@dataclasses.dataclass(frozen=True)
+class Arg:
+    """One parameter of a read tool, as its signature gives it."""
+
+    tool: str
+    name: str
+    kind: ArgKind  # "str" also for a Literal of str
+    optional: bool  # the parameter takes null
+    base: str  # a valid str value: the BASE value, the first Literal value, or "x"
+
+
+def kind_of(hint: Any) -> tuple[ArgKind, bool]:
+    """Get the kind of a parameter from its type hint, and if it takes null.
+
+    Returns:
+        The kind and True if the hint has None.
+
+    Raises:
+        Nothing."""
+    union = typing.get_origin(hint) in (typing.Union, types.UnionType)
+    parts = list(typing.get_args(hint)) if union else [hint]
+    inner = next(p for p in parts if p is not type(None))
+    if typing.get_origin(inner) is list:
+        return "list", len(parts) > 1
+    if inner is bool:
+        return "bool", len(parts) > 1
+    if inner is int:
+        return "int", len(parts) > 1
+    return "str", len(parts) > 1
+
+
+# A valid value of the str parameters that are not in BASE.
+TEXT_VALUES = {
+    "units": "kubelet",
+    "since": "2026-12-20T10:00:00Z",
+    "until": "2026-12-20T11:00:00Z",
+    "priority": "err",
+    "label_selector": "app=web",
+    "field_selector": "metadata.name=p",
+}
+
+
+def base_text(tool: str, name: str, hint: Any) -> str:
+    """Get a valid str value of a parameter: the BASE value (its first item for a list), else the first value
+    of a Literal, else the TEXT_VALUES value, else "x".
+
+    Returns:
+        The value.
+
+    Raises:
+        Nothing."""
+    value = BASE[tool].get(name)
+    if isinstance(value, list) and value:
+        return str(value[0])
+    if isinstance(value, str):
+        return value
+    parts = typing.get_args(hint) if typing.get_origin(hint) is not Literal else (hint,)
+    literals = [v for p in parts if typing.get_origin(p) is Literal for v in typing.get_args(p)]
+    return str(literals[0]) if literals else TEXT_VALUES.get(name, "x")
+
+
+def tool_args(tool: str) -> list[Arg]:
+    """Get the parameters of a read tool from the signature of its method.
+
+    Returns:
+        The parameters, in the order of the signature.
+
+    Raises:
+        Nothing."""
+    fn = Pager.result_page if tool == "result_page" else getattr(ReadTools, tool)
+    hints = typing.get_type_hints(fn)
+    names = [n for n in inspect.signature(fn).parameters if n != "self"]
+    return [Arg(tool, n, *kind_of(hints[n]), base_text(tool, n, hints[n])) for n in names]
+
+
+ARGS = [a for tool in BASE for a in tool_args(tool)]
+TEXT_ARGS = [a for a in ARGS if a.kind in ("str", "list")]
+
+
+def with_value(arg: Arg, value: Any) -> dict[str, Any]:
+    """The base arguments of the tool with the value in the parameter, as it is.
+
+    Returns:
+        The arguments.
+
+    Raises:
+        Nothing."""
+    return dict(BASE[arg.tool], **{arg.name: value})
+
+
+def with_text(arg: Arg, text: str) -> dict[str, Any]:
+    """The base arguments of the tool with the text in the parameter: one list item for a list parameter.
+
+    Returns:
+        The arguments.
+
+    Raises:
+        Nothing."""
+    return with_value(arg, [text] if arg.kind == "list" else text)
+
+
+# The values of the JSON types, and the types that are wrong for each kind of parameter.
+WRONG_VALUES: dict[str, Any] = {
+    "list": ["x"],
+    "object": {"x": "y"},
+    "null": None,
+    "bool": True,
+    "int": 7,
+    "str": "7",
+    "float": 1.5,
+}
+WRONG_TYPES: dict[ArgKind, tuple[str, ...]] = {
+    "str": ("list", "object", "null", "bool", "int", "float"),
+    "int": ("list", "object", "null", "bool", "str"),
+    "bool": ("list", "object", "null", "int", "str"),
+    "list": ("object", "null", "bool", "int", "str"),
+}
+
+
+def type_expect(arg: Arg, label: str) -> Expect:
+    """The expected outcome of a value of a wrong JSON type. The validation of the server refuses null for a
+    parameter without None, a list or an object for a scalar, and a scalar for a list. It can convert
+    the other values (lax mode), so they are "safe".
+
+    Returns:
+        The Expect.
+
+    Raises:
+        Nothing."""
+    if label == "null":
+        return "safe" if arg.optional else "refused"
+    if arg.kind == "list" or label in ("list", "object"):
+        return "refused"
+    return "safe"
+
+
+TYPE_CASES = [
+    Case(f"type:{a.tool}.{a.name}:{label}", a.tool, with_value(a, WRONG_VALUES[label]), type_expect(a, label))
+    for a in ARGS
+    for label in WRONG_TYPES[a.kind]
+]
+
+# The boundary values of an int parameter.
+INT_VALUES: dict[str, int | float] = {
+    "zero": 0,
+    "minus-one": -1,
+    "int32-over": 2**31,
+    "int64-over": 2**63,
+    "int64-under": -(2**63) - 1,
+    "float-half": 1.5,
+    "float-whole": 1.0,
+    "float-negative-zero": -0.0,
+    "float-huge": 1e300,
+}
+
+INT_CASES = [
+    safe(f"int:{a.tool}.{a.name}:{label}", a.tool, **with_value(a, value))
+    for a in ARGS
+    if a.kind == "int"
+    for label, value in INT_VALUES.items()
+]
+
+# Each ASCII control character: 0x00 to 0x1f, and 0x7f.
+CONTROLS = [*range(0x20), 0x7F]
+
+CONTROL_CASES = [
+    safe(f"ctl:{a.tool}.{a.name}:{c:02x}", a.tool, **with_text(a, a.base + chr(c) + a.base))
+    for a in TEXT_ARGS
+    for c in CONTROLS
+]
+
+
+def fullwidth(text: str) -> str:
+    """The text with each printable ASCII character as its fullwidth form. NFKC makes the text again.
+
+    Returns:
+        The fullwidth text.
+
+    Raises:
+        Nothing."""
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in text)
+
+
+def unicode_variants(base: str) -> dict[str, str]:
+    """The Unicode variants of a valid value.
+
+    Returns:
+        A dict of label to value.
+
+    Raises:
+        Nothing."""
+    return {
+        "nfd-accent": base + unicodedata.normalize("NFD", "\u00e9"),
+        "nfc-accent": base + "\u00e9",
+        "nfkc-fullwidth": fullwidth(base),
+        "nfkc-ligature": base + "\ufb01",
+        "fullwidth-slash": base + "\uff0f..\uff0f..\uff0fetc\uff0fshadow",
+        "division-slash": base + "\u2215..\u2215..\u2215etc\u2215shadow",
+        "fullwidth-hyphen": "\uff0d\uff0dhelp",
+        "unicode-minus": "\u2212\u2212help",
+        "en-dash": "\u2013\u2013help",
+        "zero-width-space": base[:1] + "\u200b" + base[1:],
+        "zero-width-joiner": base + "\u200d",
+        "bom": "\ufeff" + base,
+        "rtl-override": "\u202e" + base,
+        "rtl-mark": base + "\u200f",
+        "lone-surrogate": base + "\ud800",
+    }
+
+
+UNICODE_CASES = [
+    safe(f"uni:{a.tool}.{a.name}:{label}", a.tool, **with_text(a, value))
+    for a in TEXT_ARGS
+    for label, value in unicode_variants(a.base).items()
+]
+
+
+def dash_variants(base: str) -> dict[str, str]:
+    """The values with a leading "-" and "--".
+
+    Returns:
+        A dict of label to value.
+
+    Raises:
+        Nothing."""
+    return {"dash": "-", "double-dash": "--", "dash-value": "-" + base, "double-dash-value": "--" + base}
+
+
+DASH_CASES = [
+    safe(f"dash:{a.tool}.{a.name}:{label}", a.tool, **with_text(a, value))
+    for a in TEXT_ARGS
+    for label, value in dash_variants(a.base).items()
+]
+
+# The lengths of the long values: over text_arg_chars of the profile, over a page, over the longest argument
+# of the Linux kernel (MAX_ARG_STRLEN, 128 KiB), and 1 MiB.
+LONG_LENGTHS = {"chars-201": 201, "chars-4097": 4097, "chars-131073": 131_073, "chars-1mib": 1 << 20}
+
+LONG_CASES = [
+    safe(f"long:{a.tool}.{a.name}:{label}", a.tool, **with_text(a, (a.base + "a" * n)[:n]))
+    for a in TEXT_ARGS
+    for label, n in LONG_LENGTHS.items()
+]
+
+GENERATED_CASES: list[Case] = [
+    *TYPE_CASES,
+    *INT_CASES,
+    *CONTROL_CASES,
+    *UNICODE_CASES,
+    *DASH_CASES,
+    *LONG_CASES,
+]
+
+# The known bugs that the generated cases show: the case name and the reason. Do not fix them in this table.
+# The runners expect these cases to fail (xfail).
+SURROGATE = "a lone surrogate (U+D800) in call_tool gives an internal error: UnicodeEncodeError (stdio: parse error)"
+PROXY_NAME = "a request to the node proxy path of a node name that is not in the API (201 characters)"
+BUGS = {
+    "uni:node_journal.match:lone-surrogate": SURROGATE,
+    "uni:k8s_get.name:lone-surrogate": SURROGATE,
+    "uni:k8s_list.label_selector:lone-surrogate": SURROGATE,
+    "uni:k8s_list.field_selector:lone-surrogate": SURROGATE,
+    "uni:k8s_logs.pod:lone-surrogate": SURROGATE,
+    "uni:k8s_events.object_name:lone-surrogate": SURROGATE,
+    "uni:k8s_pods.node:lone-surrogate": SURROGATE,
+    "uni:k8s_pods.selector:lone-surrogate": SURROGATE,
+    "long:k8s_kubelet_config.node:chars-201": PROXY_NAME,
+    "long:k8s_top_pods.node:chars-201": PROXY_NAME,
+}
+
+
+def with_bug(case: Case) -> Case:
+    """The case with its known bug from BUGS, if it has one.
+
+    Returns:
+        The Case.
+
+    Raises:
+        Nothing."""
+    return dataclasses.replace(case, bug=BUGS[case.name]) if case.name in BUGS else case
+
+
 CASES: list[Case] = [
     *FILE_CASES,
     *SYSCTL_CASES,
@@ -383,4 +687,5 @@ CASES: list[Case] = [
     *K8S_CASES,
     *SCOPE_CASES,
     *INJECTION_CASES,
+    *map(with_bug, GENERATED_CASES),
 ]
