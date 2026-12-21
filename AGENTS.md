@@ -39,7 +39,7 @@ below are copies of the rules that apply here, with one added rule.
 
 ## 3. Writing style
 
-Use simple technical English (ASD-STE100 style) for the README, docstrings, code comments, log lines,
+Use simple technical English (ASD-STE100 style) for the README, the docs in docs/, docstrings, code comments, log lines,
 commit messages and replies.
 
 - Write short sentences: instructions 20 words or fewer, descriptions 25 words or fewer.
