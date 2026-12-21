@@ -3,9 +3,11 @@ The Platform of the test is a real ktest_api.Platform: it reaches the fakes thro
 settings (the kubeconfig, the inventory) and the ssh program on PATH.
 
 The fake ssh runs nothing. It records the remote command, and gives an empty output with exit code 0.
-It answers some reads: `realpath -e -- <path>` (the path, a missing file, or a symlink to a PCI
-device), `timeout ... head -c N -- <path>` (the text of the file, a refusal, a missing file, or a FIFO
-that blocks), two /proc files, the clock (date and /proc/uptime), and openssl (no certificate)."""
+It answers some reads:
+- `realpath -e -- <path>`: the path, a missing file, or a symlink (to a PCI device, or to a dated kubelet
+  certificate).
+- `timeout ... head -c N -- <path>`: the text of the file, a refusal, a missing file, or a FIFO that blocks.
+- two /proc files, the clock (date and /proc/uptime), and openssl (no certificate)."""
 
 import http.server
 import json
@@ -73,6 +75,7 @@ LINKS = {
     "/sys/class/net/eth0/device/config": "/sys/devices/pci0000:00/0000:00:1f.6/config",
     "/sys/class/net/eth0/mtu": "/sys/devices/pci0000:00/0000:00:1f.6/net/eth0/mtu",
     "/etc/resolv.conf": "/run/systemd/resolve/stub-resolv.conf",
+    "/var/lib/kubelet/pki/kubelet-client-current.pem": "/var/lib/kubelet/pki/kubelet-client-2026-01-01-00-00-00.pem",
 }
 if words[:3] == ["realpath", "-e", "--"]:
     path = words[3]

@@ -130,7 +130,6 @@ A profile has these settings:
 - `rate_limit`: the most calls of each tool in each minute (a sliding window of 60 seconds). `None` is no limit.
 - `file_timeout`: the most seconds for one read of `node_file`. The node ends a read that blocks (a FIFO).
 - `ci_log_bytes`: the most bytes of a build log that `ci_build_log` reads.
-- `certificate_paths`: the certificates that `node_certificates` reads, with sudo.
 
 ### The profile `read`
 
@@ -142,6 +141,7 @@ Today `read` is the only profile.
 | `limits.read_only` | `True` |
 | `limits.kinds` | the kinds of `k8s_get` and `k8s_list` (no Secret) |
 | `limits.allowed_file_paths` | see the list below |
+| `limits.allowed_certificate_paths` | the certificates of kubeadm and of the kubelet (see below) |
 | `limits.max_file_bytes` | 65536 |
 | `limits.max_items` | 500 |
 | `limits.max_entries` | 1000 |
@@ -150,7 +150,6 @@ Today `read` is the only profile.
 | `rate_limit` | `None` (no rate limit) |
 | `file_timeout` | 10 seconds |
 | `ci_log_bytes` | 200 MB (200000000) |
-| `certificate_paths` | the certificates of kubeadm and of the kubelet (see below) |
 
 With `read_only`, the Kubernetes client refuses each request that is not a GET.
 It also refuses a GET of `exec`, `attach`, `portforward` and `proxy`.
@@ -200,8 +199,13 @@ Some entries are the real paths of other entries:
 
 ### The certificate paths
 
-`node_certificates` reads these certificates with sudo.
+`limits.allowed_certificate_paths` holds these paths.
+ktest-api enforces them in `node.certificate()`.
+
+`node_certificates` reads each exact path of the list, with sudo.
 It leaves out a path that does not exist on the node.
+It does not read a pattern (with `*`, `?` or `[`).
+A pattern only allows a real path.
 
 ```
 /etc/kubernetes/pki/ca.crt
@@ -215,8 +219,18 @@ It leaves out a path that does not exist on the node.
 /etc/kubernetes/pki/etcd/peer.crt
 /etc/kubernetes/pki/etcd/healthcheck-client.crt
 /var/lib/kubelet/pki/kubelet-client-current.pem
+/var/lib/kubelet/pki/kubelet-client-*.pem
 /var/lib/kubelet/pki/kubelet.crt
 ```
+
+`kubelet-client-*.pem` allows the real path of `kubelet-client-current.pem` (a symlink).
+
+The certificate paths are separate from the file paths:
+
+- `node_certificates` gives only the subject, the issuer and the dates (`openssl x509 -noout`).
+- `node_file` gives the content of a file.
+- `kubelet-client-current.pem` also holds the private key of the kubelet.
+- Thus no pattern of `allowed_file_paths` matches it, and `node_file` refuses it.
 
 ### The limits
 

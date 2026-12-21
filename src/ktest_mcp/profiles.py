@@ -6,9 +6,9 @@ A profile holds each setting that decides what an agent may touch, and how much.
 - To add or change a profile, edit PROFILES in this file.
 
 A profile has two parts:
-- limits: a ktest_api.Limits. ktest-api enforces it: the Kubernetes requests, the file reads, the sizes
-  and the times. The permissions of the SSH user are a second limit of the file reads.
-- tools, rate_limit, file_timeout, ci_log_bytes and certificate_paths: ktest-mcp uses them.
+- limits: a ktest_api.Limits. ktest-api enforces it: the Kubernetes requests, the file reads, the
+  certificate reads, the sizes and the times. The permissions of the SSH user are a second limit of the file reads.
+- tools, rate_limit, file_timeout and ci_log_bytes: ktest-mcp uses them.
   tools decides which methods of ktest-api an agent can reach.
 
 No tool reaches node.run(): ktest-api cannot judge an arbitrary command.
@@ -34,7 +34,6 @@ class Profile:
     rate_limit: int | None  # the most calls of each tool in each minute; None: no limit
     file_timeout: float  # seconds for one read of node_file: the node ends a read that blocks (a FIFO)
     ci_log_bytes: int  # ci_build_log stops reading a build log after this many bytes
-    certificate_paths: tuple[str, ...]  # the certificates that node_certificates reads, with sudo
 
 
 # node_file reads only a path that matches one of these patterns (fnmatch: "*" also matches "/"). ktest-api
@@ -72,8 +71,11 @@ ALLOWED_FILE_PATHS = (
     "/sys/fs/cgroup/*",
 )
 
-# The certificates of a kubeadm cluster and of the kubelet.
-KUBEADM_CERTIFICATES = (
+# The certificates of a kubeadm cluster and of the kubelet. node_certificates reads each exact path of
+# allowed_certificate_paths, with sudo. It skips a pattern (with "*", "?" or "["): a pattern allows only a
+# real path. ktest-api reads only the subject, the issuer and the dates (openssl x509 -noout). Some of
+# these files hold a private key (kubelet-client-current.pem), so they are not in ALLOWED_FILE_PATHS.
+ALLOWED_CERTIFICATE_PATHS = (
     "/etc/kubernetes/pki/ca.crt",
     "/etc/kubernetes/pki/apiserver.crt",
     "/etc/kubernetes/pki/apiserver-etcd-client.crt",
@@ -85,6 +87,7 @@ KUBEADM_CERTIFICATES = (
     "/etc/kubernetes/pki/etcd/peer.crt",
     "/etc/kubernetes/pki/etcd/healthcheck-client.crt",
     "/var/lib/kubelet/pki/kubelet-client-current.pem",
+    "/var/lib/kubelet/pki/kubelet-client-*.pem",  # the real path of kubelet-client-current.pem
     "/var/lib/kubelet/pki/kubelet.crt",
 )
 
@@ -96,6 +99,7 @@ PROFILES: dict[str, Profile] = {
             read_only=True,
             kinds=frozenset(get_args(ReadKind)),  # each kind of ReadKind: no Secret
             allowed_file_paths=ALLOWED_FILE_PATHS,
+            allowed_certificate_paths=ALLOWED_CERTIFICATE_PATHS,
             max_file_bytes=65536,
             max_items=500,
             max_entries=1000,
@@ -105,6 +109,5 @@ PROFILES: dict[str, Profile] = {
         rate_limit=None,
         file_timeout=10,
         ci_log_bytes=200_000_000,
-        certificate_paths=KUBEADM_CERTIFICATES,
     ),
 }

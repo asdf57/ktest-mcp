@@ -92,8 +92,13 @@ COMMANDS: dict[str, list[list[str]]] = {
     ],
     "node_filesystems": [["df", "-B1", "--output=source,fstype,size,used,avail,itotal,iused,target"]],
     "node_certificates": [
-        SUDO + ["openssl", "x509", "-noout", "-subject", "-issuer", "-enddate", "-in", c]
-        for c in READ.certificate_paths
+        cmd
+        for c in READ.limits.allowed_certificate_paths or ()
+        if "*" not in c
+        for cmd in (
+            SUDO + ["realpath", "-e", "--", c],
+            SUDO + ["openssl", "x509", "-noout", "-subject", "-issuer", "-enddate", "-in", c],
+        )
     ],
     "node_iptables": [SUDO + ["iptables-save", "-t", "filter"]],
     "node_containers": [SUDO + ["crictl", "ps", "-a", "-o", "json"], *CLOCK],
@@ -225,7 +230,7 @@ class ProfileTest(unittest.TestCase):
         )
         self.assertIn("/var/log/*", limits.allowed_file_paths or ())
         self.assertEqual((READ.file_timeout, READ.ci_log_bytes), (10, 200_000_000))
-        self.assertIn("/etc/kubernetes/pki/ca.crt", READ.certificate_paths)
+        self.assertIn("/etc/kubernetes/pki/ca.crt", limits.allowed_certificate_paths or ())
 
     def test_each_profile_gives_each_field(self) -> None:
         self.assertTrue(all(f.default is dataclasses.MISSING for f in dataclasses.fields(Profile)))
@@ -346,6 +351,25 @@ class ReadOnlyWiredTest(SiteTestCase):
                     read.node_file("w1", path)
                 self.assertIsInstance(caught.exception.__cause__, Refused)
         self.assertEqual(self.node_commands(), [])  # each path is refused before a command
+
+    def test_a_certificate_with_a_private_key_is_not_a_file(self) -> None:
+        path = "/var/lib/kubelet/pki/kubelet-client-current.pem"
+        self.assertIsNone(READ.limits.path_refusal(path, "allowed_certificate_paths"))
+        with open_platform(self.options(), READ) as api:
+            read = ReadTools(api, READ)
+            for p in (path, "/var/lib/kubelet/pki/kubelet-client-2026-01-01-00-00-00.pem"):
+                with self.assertRaises(ToolError, msg=p) as caught:
+                    read.node_file("w1", p)
+                self.assertIsInstance(caught.exception.__cause__, Refused)
+        self.assertEqual(self.node_commands(), [])
+
+    def test_node_certificates_reads_the_real_path_of_the_kubelet_client_certificate(self) -> None:
+        with open_platform(self.options(), READ) as api:
+            ReadTools(api, READ).node_certificates("w1")
+        path = "/var/lib/kubelet/pki/kubelet-client-current.pem"
+        openssl = SUDO + ["openssl", "x509", "-noout", "-subject", "-issuer", "-enddate", "-in", path]
+        self.assertIn(openssl, self.node_commands())
+        self.assertFalse([c for c in self.node_commands() if "kubelet-client-*.pem" in c])
 
     def test_a_symlink_to_a_pci_device_is_refused_after_realpath(self) -> None:
         with open_platform(self.options(), READ) as api:

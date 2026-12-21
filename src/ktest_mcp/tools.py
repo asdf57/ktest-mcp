@@ -304,8 +304,9 @@ class ReadTools:
         ]
 
     def node_certificates(self, node: str) -> list[dict[str, Any]]:
-        """The Kubernetes certificates of a node (the certificate paths of the profile) with their end date and the days
-        that are left. A path that does not exist on the node is not in the list.
+        """The Kubernetes certificates of a node (the exact paths of allowed_certificate_paths in the profile) with
+        their end date and the days that are left. A path that does not exist on the node is not in the list. A
+        pattern (with "*", "?" or "[") is not read: it only allows a real path.
 
         Returns:
             The certificates. The list is empty if the node has none of the paths.
@@ -316,7 +317,9 @@ class ReadTools:
         n = self._node(node)
         now = time.time()
         found = []
-        for path in self.profile.certificate_paths:
+        for path in self.profile.limits.allowed_certificate_paths or ():
+            if any(c in path for c in "*?["):
+                continue  # a pattern: it allows the real path of a symlink
             cert = ask(n.certificate, path)
             if cert is not None:
                 found.append(dict(dataclasses.asdict(cert), days_left=int((cert.not_after - now) / 86400)))
