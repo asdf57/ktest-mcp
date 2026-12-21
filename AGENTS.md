@@ -19,14 +19,17 @@ below are copies of the rules that apply here, with one added rule.
 
 ## 2. Code quality
 
-- All Python code must pass ty (types), pylint (lint) and ruff format (format), with a line length
-  of 120. Do not use other tools for these jobs (yapf, black, flake8, ruff check).
-- Run `make test` after each change. It runs the three tools and the unit tests with coverage. It
+- All Python code must pass ty (types), ruff check and pylint (lint), and ruff format (format), with
+  a line length of 120. Do not use other tools for these jobs (yapf, black, flake8).
+- pylint does only the checks that ruff and ty do not have, for example cyclic-import, duplicate-code,
+  wrong-import-order and attribute-defined-outside-init. The list is in `pyproject.toml`.
+- Run `make test` after each change. It runs these tools and the unit tests with coverage. It
   must exit with 0.
 - Write the unit tests for pytest. pytest runs them in parallel (pytest-xdist), so a unit test must
   not depend on another unit test or on the order.
 - Do not import the test code of ktest-api. Put the fakes of a test in `tests/`.
-- Fix a pylint finding. Do not disable a check broadly.
+- Fix a ruff or pylint finding. Do not disable a check broadly. A `# noqa: CODE` on one line must
+  tell the reason.
 - Read raw data (Kubernetes objects, command output, inventory vars) with `.get()`, not with `[]`
   chains. Check the result.
 - Do not define a function inside a function. Put it at module level, and pass the values that it

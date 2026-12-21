@@ -914,7 +914,7 @@ The layout of `src/ktest_mcp/`:
 - `http.py`: the HTTP mode: the address, the token, and the Host and Origin checks.
 
 ```sh
-make test    # ty, pylint, ruff format, and the unit tests with coverage
+make test    # ty, ruff check, pylint (the checks that ruff and ty do not have), ruff format, unit tests with coverage
 make fmt     # format the code with ruff format
 ```
 

@@ -322,7 +322,7 @@ def no_nodes() -> mock.Mock:
 
 def discovery(path: str) -> bool:
     """True for a discovery call of the client: /api/v1 or /apis/<group>/<version>."""
-    words = path.split("?")[0].strip("/").split("/")
+    words = path.split("?", maxsplit=1)[0].strip("/").split("/")
     return words == ["api", "v1"] or (len(words) == 3 and words[0] == "apis")
 
 
@@ -745,7 +745,7 @@ class Overlap:
         self.running = 0
         self.most = 0
 
-    def __call__(self, raw: bool = False) -> list[Any]:
+    def __call__(self, **_: object) -> list[Any]:
         with self.lock:
             self.running += 1
             self.most = max(self.most, self.running)

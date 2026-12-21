@@ -145,7 +145,10 @@ if words[:1] == ["timeout"]:
     words = words[4:]  # timeout -k 2 <seconds> <command>
 if words[:1] == ["nsenter"]:
     words = words[words.index("--") + 1 :]  # nsenter --net=/proc/<pid>/ns/net -- <command>
-GREP = "/etc/os-release:NAME=Debian\\n/proc/meminfo:MemTotal: 2048 kB\\n/proc/stat:btime 1000\\n/proc/uptime:10.0 20.0\\n"
+GREP = (
+    "/etc/os-release:NAME=Debian\\n/proc/meminfo:MemTotal: 2048 kB\\n"
+    "/proc/stat:btime 1000\\n/proc/uptime:10.0 20.0\\n"
+)
 SANDBOX = {"id": "sb1", "metadata": {"name": "p", "namespace": "env", "uid": "u1"}, "state": "SANDBOX_READY"}
 PING = "3 packets transmitted, 3 received, 0% packet loss\\nrtt min/avg/max/mdev = 0.1/0.2/0.3/0.1 ms\\n"
 PROC = {

@@ -1202,7 +1202,8 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
 - First checks: k8s_nodes and k8s_events for the cluster; node_kernel_problems, node_journal_boots, node_resources,
   node_filesystems and node_certificates for a node. Times are Unix seconds unless a tool tells else.
 - Network: node_interfaces, node_link (one interface, VXLAN settings), node_routes, node_route_rules, node_sockets,
-  node_neighbors, node_fdb (VXLAN and bridge FDB), node_iptables_chains, then node_iptables for the rules of a chain. NICs, drivers and firmware: node_devices.
+  node_neighbors, node_fdb (VXLAN and bridge FDB), node_iptables_chains, then node_iptables for the rules of a chain.
+  NICs, drivers and firmware: node_devices.
 - The host: node_facts (OS, kernel, CPUs, memory, uptime, clock sync).
 - Containers without the API: node_containers, node_container_logs (the ID of node_containers), node_sandboxes,
   node_images.
