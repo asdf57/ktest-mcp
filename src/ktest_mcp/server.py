@@ -71,7 +71,8 @@ class AuditedServer(MCPServer):
     Pager.
 
     The line has the tool, the arguments (each value at most AUDIT_VALUE characters, as JSON; a cursor
-    CURSOR_CHARS characters), the count of unknown arguments, the profile, the outcome and the characters of
+    CURSOR_CHARS characters), the count and the names of the unknown arguments (as JSON, at most AUDIT_VALUE
+    characters; never their values), the profile, the outcome and the characters of
     the answer. A page also has its number, the start of its cursor and the tool that gave the answer.
 
     - It refuses an argument that the tool does not have, before the call.
@@ -158,10 +159,11 @@ class AuditedServer(MCPServer):
                 else ""
             )
             log.info(
-                "call %.60s %s unknown=%d profile=%s %s size=%d%s",
+                "call %.60s %s unknown=%d%s profile=%s %s size=%d%s",
                 name,
                 args,
                 len(unknown),
+                f" {json.dumps(unknown)[:AUDIT_VALUE]}" if unknown else "",
                 self.profile,
                 outcome,
                 len(reply.text),

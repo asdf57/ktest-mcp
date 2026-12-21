@@ -1080,8 +1080,18 @@ class SiteToolTest(SiteTestCase):
             server = build("read", PROFILES["read"], self.t)
         with self.assertLogs("ktest_mcp") as logs, self.assertRaisesRegex(ToolError, "1 arguments"):
             call(server, "node_file", {"node": "w1", "path": "/etc/hosts", "pad": "y" * 5000})
-        self.assertIn("unknown=1 profile=read error", logs.output[-1])
+        self.assertIn('unknown=1 ["pad"] profile=read error', logs.output[-1])  # the name, never the value
         self.assertNotIn("yyy", logs.output[-1])
+
+    def test_the_audit_line_cuts_the_unknown_names(self) -> None:
+        with self.assertLogs("ktest_mcp"):
+            server = build("read", PROFILES["read"], self.t)
+        names = {"a" * 100: 1, "b\nfake line": 2}
+        with self.assertLogs("ktest_mcp") as logs, self.assertRaises(ToolError):
+            call(server, "node_file", {"node": "w1", "path": "/etc/hosts", **names})
+        line = logs.output[-1]
+        self.assertIn('unknown=2 ["' + "a" * (AUDIT_VALUE - 2) + " profile=read error", line)
+        self.assertNotIn("\n", line)  # a name cannot start a new log line
         self.assertEqual(self.remote_argv(), [])
 
 

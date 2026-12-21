@@ -103,7 +103,7 @@ The line has:
 
 - the tool,
 - the arguments, each value cut to 60 characters,
-- the count of unknown arguments,
+- the count and the names of the unknown arguments, as JSON, cut to 60 characters (never their values),
 - the profile,
 - `ok` or `error`,
 - the size of the reply.
