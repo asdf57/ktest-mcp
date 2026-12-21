@@ -11,7 +11,7 @@ A profile has two parts:
 - tools, rate_limit and ci_log_bytes: ktest-mcp uses them.
   tools decides which methods of ktest-api an agent can reach.
 
-No tool reaches node.run(): ktest-api cannot judge an arbitrary command.
+No tool reaches node.run() or netns.run(): ktest-api cannot judge an arbitrary command.
 
 Each entry of PROFILES gives each field of Profile and of Limits. The dataclass Profile has no defaults.
 """

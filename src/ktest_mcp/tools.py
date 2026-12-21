@@ -1,7 +1,7 @@
 """The tools: ReadTools (they change nothing). Each public method of a tool class is a tool.
 
 A tool calls only methods of ktest-api that run a fixed command or a fixed API request. No tool calls
-node.run(): ktest-api cannot judge an arbitrary command. tests/test_no_run.py fails if one does. The
+node.run() or netns.run(): ktest-api cannot judge an arbitrary command. tests/test_no_run.py fails if one does. The
 Limits of the profile (ktest-api) refuse a kind, a path or a size; a tool passes the optional value of
 the agent, and ktest-api uses the smaller of the value and the limit."""
 
@@ -221,12 +221,13 @@ class ReadTools:
                 a command, the API, the time) also gives a ToolError with its message."""
         return as_dicts(ask(self._node(node).dpkg.packages, pattern))
 
-    def node_kernel_problems(self, node: str, boot: int | None = 0, max_entries: int | None = None) -> dict[str, Any]:
+    def node_kernel_problems(self, node: str, boot: int | None = 0, keep: int | None = None) -> dict[str, Any]:
         """A short form for common kernel problems: hung tasks, OOM kills, Oops and BUG, lockups,
         segfaults, disk I/O errors, a full conntrack table. boot: 0 is the current boot, -1 the previous,
         null all boots. For other messages, or the messages around one, use node_journal with kernel=true
-        and since/until. max_entries: the answer holds only the first max_entries entries (default: each
-        entry that the node sends). The node sends only the newest entries, at most the profile limit.
+        and since/until. keep: the answer holds only the first keep entries (default: each entry that the
+        node sends); matched still counts each entry. The node sends only the newest entries, at most the
+        max_entries of the profile.
 
         Returns:
             matched (the count of entries that match), truncated (true if the journal has more matching
@@ -235,7 +236,7 @@ class ReadTools:
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        j = ask(self._node(node).journal.kernel_problems, boot=boot, keep=max_entries)
+        j = ask(self._node(node).journal.kernel_problems, boot=boot, keep=keep)
         return {"matched": j.matched, "truncated": j.truncated, "entries": as_dicts(j.entries)}
 
     def node_journal_boots(self, node: str) -> list[dict[str, Any]]:

@@ -16,7 +16,7 @@ HTTP:
 Profile:
 - The server offers the tools of one profile (profiles.py).
 - The Limits of the profile go to the Platform of ktest-api. ktest-api enforces them.
-- In the profile "read" (the default), the Kubernetes client is read-only.
+- In the profile "read" (the default), Limits.read_only refuses each write action of ktest-api.
 
 The server is the limit. Give the agent only these tools: no shell, no file tools, no web.
 

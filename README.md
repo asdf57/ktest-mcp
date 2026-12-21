@@ -235,21 +235,24 @@ The certificate paths are separate from the file paths:
 
 - `max_file_bytes`: the most bytes of a file in one answer of `node_file`.
 - `max_items`: the most objects in one answer of `k8s_list`, `k8s_events`, `k8s_nodes` and `k8s_pods`.
-- `max_entries`: the most journal entries that a node sends (`journalctl -n`).
-- `max_log_bytes`: the most bytes of a pod log (`limitBytes`).
+- `max_entries`: the most journal entries in one answer of `node_journal` and `node_kernel_problems`.
+- `max_log_bytes`: the most bytes of a pod log in one answer of `k8s_logs`.
 - `max_seconds`: the longest time of each node command and each Kubernetes request.
 
 The limit arguments of the tools are `max_items` and `max_entries`:
 
+- `max_items` (`k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods`): the API sends at most this many objects.
+- `max_entries` (`node_journal`): the node sends only the newest entries that match, at most this many.
 - A call without a limit argument gets the limit of the profile.
 - A call with a larger value gets the limit of the profile.
 - A call with a smaller value gets that value.
 
-`max_entries` has two meanings in ktest-api:
+Other arguments select a part of the answer. The profile has no limit for them:
 
-- In `node_journal`, it is the `limit` of `node.journal.entries()` (`journalctl -n`): the node sends the newest entries.
-- In `node_kernel_problems`, it is the `keep` of `node.journal.kernel_problems()`: the answer holds the first entries.
-- The profile limit is the ceiling of `journalctl -n` in both tools.
+- `keep` (`node_kernel_problems`): the answer holds only the first `keep` entries. `matched` counts each entry.
+- `tail` (`k8s_logs`): the last lines of the log.
+- `max_rules` (`node_iptables`): the first rules of a chain.
+- `lines`, `start` and `match` (`ci_build_log`): the lines of the build log.
 
 ### The rate limit
 
@@ -487,7 +490,7 @@ These rules keep the agent inside the tools.
 
 ### The rule: no node.run()
 
-No tool reaches `node.run()`, or another arbitrary command. This rule has no exceptions.
+No tool reaches `node.run()`, `netns.run()`, or another arbitrary command. This rule has no exceptions.
 
 - ktest-api cannot judge an arbitrary command.
 - Thus `Limits` cannot make an arbitrary command safe.
