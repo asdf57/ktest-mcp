@@ -165,7 +165,9 @@ COMMANDS: dict[str, list[list[str]]] = {
         )
         for cmd in (["realpath", "-e", "--", f], READ_FILE + [f])
     ],
-    "node_filesystems": [["df", "-B1", "--output=source,fstype,size,used,avail,itotal,iused,target"]],
+    "node_filesystems": [
+        ["env", "LC_CTYPE=C.UTF-8", "df", "-B1", "--output=fstype,size,used,avail,itotal,iused,target,source"]
+    ],
     "node_certificates": [
         cmd
         for c in READ.limits.allowed_certificate_paths or ()
@@ -198,7 +200,7 @@ COMMANDS: dict[str, list[list[str]]] = {
     "node_facts": [
         ["uname", "-n", "-r", "-m"],
         ["grep", "-H", "-e", "^NAME=", "-e", "^VERSION_ID=", "-e", "^MemTotal:", "-e", "^btime ", "-e", "^[0-9]", "--"]
-        + ["/etc/os-release", "/proc/meminfo", "/proc/stat", "/proc/uptime"],
+        + ["/etc/os-release", "/usr/lib/os-release", "/proc/meminfo", "/proc/stat", "/proc/uptime"],
         ["lscpu", "-J"],
         ["timedatectl", "show"],
         ["timeout", "-k", "1", "5", "timedatectl", "timesync-status"],

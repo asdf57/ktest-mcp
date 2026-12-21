@@ -272,7 +272,8 @@ class ReadTools:
 
     def node_filesystems(self, node: str, pseudo: bool = False) -> dict[str, Any]:
         """The mounted filesystems of a node with their size, use and inodes, in bytes. By default it leaves
-        out tmpfs, overlay and the other filesystems that use no disk. pseudo=true keeps them.
+        out tmpfs, overlay and the other filesystems that use no disk. pseudo=true keeps them. A mount that
+        df cannot read (for example "Operation not permitted") is not in the list.
 
         Returns:
             items: one row for each mount, with used_percent (0 if the size is 0).
@@ -594,8 +595,9 @@ class ReadTools:
 
     def node_routes(self, node: str) -> dict[str, Any]:
         """The IPv4 routes of the main table of a node. A route has the destination, the gateway, the device,
-        the protocol, the scope, the source address, the metric, the type and the flags. node_route_rules
-        gives the routing policy rules.
+        the protocol, the scope, the source address, the metric, the type and the flags. A multipath route
+        has an empty gateway and device, and its paths in nexthops (gateway, device, weight, flags). A
+        blackhole route has the type "blackhole". node_route_rules gives the routing policy rules.
 
         Returns:
             items: the routes.
