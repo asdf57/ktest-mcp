@@ -182,7 +182,6 @@ class ReadTools:
             until=until,
             priority=priority,
             kernel=kernel,
-            max_entries=None,
             limit=max_entries,
         )
         return {"matched": j.matched, "entries": as_dicts(j.entries)}
@@ -237,8 +236,8 @@ class ReadTools:
         """A short form for common kernel problems: hung tasks, OOM kills, Oops and BUG, lockups,
         segfaults, disk I/O errors, a full conntrack table. boot: 0 is the current boot, -1 the previous,
         null all boots. For other messages, or the messages around one, use node_journal with kernel=true
-        and since/until. max_entries: the most entries in the answer (default: each entry that the node
-        sends; the profile limits them).
+        and since/until. max_entries: the answer holds only the first max_entries entries (default: each
+        entry that the node sends). The node sends only the newest entries, at most the profile limit.
 
         Returns:
             matched (the count of entries that match) and the entries. The entries are empty if there
@@ -247,7 +246,7 @@ class ReadTools:
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        j = ask(self._node(node).journal.kernel_problems, boot=boot, max_entries=max_entries)
+        j = ask(self._node(node).journal.kernel_problems, boot=boot, keep=max_entries)
         return {"matched": j.matched, "entries": as_dicts(j.entries)}
 
     def node_journal_boots(self, node: str) -> list[dict[str, Any]]:

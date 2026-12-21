@@ -490,6 +490,17 @@ class RefusalTest(unittest.TestCase):
         ReadTools(api, READ).node_journal("n1", text="a.b (c)")
         self.assertEqual(api.node.return_value.journal.entries.call_args.kwargs["grep"], r"a\.b\ \(c\)")
 
+    def test_max_entries_is_limit_in_node_journal_and_keep_in_node_kernel_problems(self) -> None:
+        api = mock.Mock()
+        journal = api.node.return_value.journal
+        journal.entries.return_value = Journal()
+        journal.kernel_problems.return_value = Journal()
+        ReadTools(api, READ).node_journal("n1", max_entries=3)
+        ReadTools(api, READ).node_kernel_problems("n1", max_entries=4)
+        self.assertEqual(journal.entries.call_args.kwargs["limit"], 3)
+        self.assertNotIn("keep", journal.entries.call_args.kwargs)
+        self.assertEqual(journal.kernel_problems.call_args.kwargs["keep"], 4)
+
     def test_no_secrets_from_kubernetes(self) -> None:
         api = mock.Mock()
         for kind in ("Secret", "secret", "v1/Secret"):

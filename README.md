@@ -244,6 +244,12 @@ The limit arguments of the tools are `max_items` and `max_entries`:
 - A call with a larger value gets the limit of the profile.
 - A call with a smaller value gets that value.
 
+`max_entries` has two meanings in ktest-api:
+
+- In `node_journal`, it is the `limit` of `node.journal.entries()` (`journalctl -n`): the node sends the newest entries.
+- In `node_kernel_problems`, it is the `keep` of `node.journal.kernel_problems()`: the answer holds the first entries.
+- The profile limit is the ceiling of `journalctl -n` in both tools.
+
 ### The rate limit
 
 The rate limit is off in the profile `read`.
