@@ -14,7 +14,7 @@ from _fake import SiteTestCase
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ktest_api import Error, Event, FileContent, Journal, JSONError, K8sNode, Limits, Refused
+from ktest_api import Error, Event, FileContent, Items, Journal, JSONError, K8sNode, Limits, LogText, Refused
 from ktest_mcp.limits import NodeLocks, RateLimit
 from ktest_mcp import profiles
 from ktest_mcp.profiles import PROFILES, Profile
@@ -68,14 +68,14 @@ UNIT_FIELDS = (
 # The exact commands of each read tool with BASE_ARGS on the fake site, as the node splits them.
 COMMANDS: dict[str, list[list[str]]] = {
     "nodes": [],
-    "node_journal": [SUDO + JOURNAL + ["-b", "0", "-n", "1000"]],
+    "node_journal": [SUDO + JOURNAL + ["-b", "0", "-n", "1001"]],
     "node_file": [["realpath", "-e", "--", "/etc/hosts"], READ_FILE + ["/etc/hosts"]],
     "node_processes": [PS],
     "node_packages": [
         ["dpkg-query", "-W", "-f", "${Package}\\t${Version}\\t${Architecture}\\t${db:Status-Abbrev}\\n", "--", "*"]
     ],
     "node_kernel_problems": [
-        SUDO + JOURNAL + ["-b", "0", "-k", "--case-sensitive=true", "-g", KERNEL_PROBLEMS, "-n", "1000"]
+        SUDO + JOURNAL + ["-b", "0", "-k", "--case-sensitive=true", "-g", KERNEL_PROBLEMS, "-n", "1001"]
     ],
     "node_journal_boots": [SUDO + ["env", "TZ=UTC", "journalctl", "--list-boots", "--no-pager"]],
     "node_resources": [
@@ -120,7 +120,7 @@ COMMANDS: dict[str, list[list[str]]] = {
 API_CALLS: dict[str, list[tuple[str, str]]] = {
     "k8s_get": [("GET", "/api/v1/namespaces/ns/configmaps/cm")],
     "k8s_list": [("GET", "/api/v1/namespaces/ns/pods?limit=500")],
-    "k8s_logs": [("GET", "/api/v1/namespaces/ns/pods/p/log?tailLines=2000&limitBytes=1048576")],
+    "k8s_logs": [("GET", "/api/v1/namespaces/ns/pods/p/log?tailLines=2000&limitBytes=1048577")],
     "k8s_events": [("GET", "/api/v1/events?limit=500")],
     "k8s_nodes": [("GET", "/api/v1/nodes?limit=500")],
     "k8s_pods": [("GET", "/api/v1/pods?limit=500")],
@@ -603,24 +603,32 @@ class NodeLockTest(unittest.TestCase):
 class MaxItemsTest(unittest.TestCase):
     def test_the_tools_pass_the_value_of_the_agent(self) -> None:
         api = no_nodes()
-        api.k8s.nodes.return_value = [K8sNode.from_raw({"metadata": {"name": n}}) for n in ("a", "b")]
-        api.k8s.pods.return_value = api.k8s.events.return_value = []
+        api.k8s.nodes.return_value = Items([K8sNode.from_raw({"metadata": {"name": n}}) for n in ("a", "b")], True)
+        api.k8s.pods.return_value = api.k8s.events.return_value = Items()
         read = ReadTools(api, READ)
         found = read.k8s_nodes(max_items=2)
-        self.assertEqual((found["more"], [n["name"] for n in found["items"]]), (True, ["a", "b"]))
-        self.assertEqual(read.k8s_pods(max_items=5), {"more": False, "items": []})
-        self.assertEqual(read.k8s_events(), {"more": False, "items": []})
+        self.assertEqual((found["truncated"], [n["name"] for n in found["items"]]), (True, ["a", "b"]))
+        self.assertEqual(read.k8s_pods(max_items=5), {"truncated": False, "items": []})
+        self.assertEqual(read.k8s_events(), {"truncated": False, "items": []})
         api.k8s.nodes.assert_called_once_with(limit=2)
         api.k8s.pods.assert_called_once_with(namespace=None, selector=None, node=None, limit=5)
         api.k8s.events.assert_called_once_with(namespace=None, object_name=None, warnings_only=False, limit=None)
 
-    def test_more_uses_the_limit_of_the_profile(self) -> None:
+    def test_iptables_tells_a_cut_chain(self) -> None:
         api = no_nodes()
-        strict = dataclasses.replace(READ, limits=dataclasses.replace(READ.limits, max_items=2))
-        api.k8s.nodes.return_value = [K8sNode.from_raw({"metadata": {"name": n}}) for n in ("a", "b")]
-        self.assertTrue(ReadTools(api, strict).k8s_nodes()["more"])
-        self.assertTrue(ReadTools(api, strict).k8s_nodes(max_items=100)["more"])
-        self.assertFalse(ReadTools(api, READ).k8s_nodes()["more"])
+        api.node.return_value.netns.iptables.return_value = {"INPUT": ["-A INPUT -j a", "-A INPUT -j b"]}
+        found = ReadTools(api, READ).node_iptables("n1", chain="INPUT", max_rules=1)
+        self.assertEqual((found["rules_total"], found["truncated"], found["rules"]), (2, True, ["-A INPUT -j a"]))
+        self.assertFalse(ReadTools(api, READ).node_iptables("n1", chain="INPUT", max_rules=2)["truncated"])
+
+    def test_truncated_comes_from_ktest_api(self) -> None:
+        api = no_nodes()
+        api.k8s.list.return_value = Items([{"kind": "Pod"}], truncated=True)
+        self.assertTrue(ReadTools(api, READ).k8s_list("Pod", "ns")["truncated"])
+        api.k8s.logs.return_value = LogText("abc", True)
+        self.assertEqual(ReadTools(api, READ).k8s_logs("ns", "p"), {"truncated": True, "log": "abc"})
+        api.k8s.logs.return_value = None
+        self.assertIsNone(ReadTools(api, READ).k8s_logs("ns", "p"))
 
 
 class RedactTest(unittest.TestCase):

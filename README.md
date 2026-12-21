@@ -149,7 +149,8 @@ Today `read` is the only profile.
 | `rate_limit` | `None` (no rate limit) |
 | `ci_log_bytes` | 200 MB (200000000) |
 
-With `read_only`, the Kubernetes client refuses each request that is not a GET.
+With `read_only`, each write action of ktest-api raises `Refused` before anything goes out.
+The Kubernetes client also refuses each request that is not a GET.
 It also refuses a GET of `exec`, `attach`, `portforward` and `proxy`.
 
 ### The allowed file paths
@@ -518,7 +519,9 @@ ktest-mcp also keeps:
 
 ### A read-only client
 
-- The Kubernetes client refuses each request that is not a GET (`Limits.read_only`).
+- Each write action of ktest-api raises `Refused` before anything goes out (`Limits.read_only`).
+  Examples: `k8s.cordon()`, `node.reboot()`, `node.cri.stop()`.
+- The Kubernetes client refuses each request that is not a GET.
 - It also refuses a GET of `exec`, `attach`, `portforward` and `proxy`.
 - A test makes a write through the client of the profile `read`. The test fails if the client does not refuse it.
 
@@ -596,6 +599,24 @@ The limits apply where the data is, so less data comes to the server:
 - the `limit` of an API list,
 - the `limitBytes` of a pod log,
 - `head -c` for a file.
+
+### A cut answer
+
+Each answer that a limit can cut has the field `truncated`.
+`truncated` is `true` if the source had more than the answer holds.
+
+- `k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods`: the API has more objects.
+- `node_journal`, `node_kernel_problems`: the journal has more matching entries.
+- `k8s_logs`: the log is longer than `max_log_bytes`.
+- `node_file`: the file is longer than `max_file_bytes`.
+- `node_iptables` with `chain`: the chain has more than `max_rules` rules.
+- `ci_build_log`: the build log is longer than `ci_log_bytes`.
+  The lines are then the end of the part that the tool read, not the end of the build.
+
+ktest-api finds a cut without a guess.
+It asks for one item, entry or byte more than the limit.
+If that one comes, the source has more.
+For an API list, the API sends a `continue` token.
 
 ### An honest audit line
 

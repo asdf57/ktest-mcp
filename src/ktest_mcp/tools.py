@@ -118,18 +118,6 @@ class ReadTools:
             raise ToolError(f"no node {name!r}; nodes: {[n.name for n in self.api.nodes]}")
         return node
 
-    def _more(self, count: int, asked: int | None) -> bool:
-        """Tell if a list can have more items: it has as many items as its limit. The limit is the smaller
-        of the value of the agent and the max_items of the profile (ktest-api applies it).
-
-        Returns:
-            True if count is the limit. False if there is no limit.
-
-        Raises:
-            Nothing."""
-        limits = [n for n in (asked, self.profile.limits.max_items) if n is not None]
-        return bool(limits) and count >= min(limits)
-
     def nodes(self) -> list[dict[str, Any]]:
         """The nodes of the site: the name to give the other tools, the address, the inventory groups,
         and if the node is in the cluster.
@@ -164,8 +152,9 @@ class ReadTools:
         limit: a larger value or no value gives the limit.
 
         Returns:
-            matched (the count of entries that the node sent) and the entries, oldest first. The entries
-            are empty if nothing matches or the boot is not in the journal.
+            matched (the count of entries that the node sent), truncated (true if the journal has more
+            matching entries than the node sent) and the entries, oldest first. The entries are empty if
+            nothing matches or the boot is not in the journal.
 
         Raises:
             ToolError: the node is not in the site; text has a wrong length; max_entries is less than 1; a unit,
@@ -184,7 +173,7 @@ class ReadTools:
             kernel=kernel,
             limit=max_entries,
         )
-        return {"matched": j.matched, "entries": as_dicts(j.entries)}
+        return {"matched": j.matched, "truncated": j.truncated, "entries": as_dicts(j.entries)}
 
     def node_file(self, node: str, path: str) -> dict[str, Any]:
         """The content of a file on a node. A sysctl is also a file.
@@ -240,14 +229,14 @@ class ReadTools:
         entry that the node sends). The node sends only the newest entries, at most the profile limit.
 
         Returns:
-            matched (the count of entries that match) and the entries. The entries are empty if there
-            is no problem.
+            matched (the count of entries that match), truncated (true if the journal has more matching
+            entries than the answer holds) and the entries. The entries are empty if there is no problem.
 
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
         j = ask(self._node(node).journal.kernel_problems, boot=boot, keep=max_entries)
-        return {"matched": j.matched, "entries": as_dicts(j.entries)}
+        return {"matched": j.matched, "truncated": j.truncated, "entries": as_dicts(j.entries)}
 
     def node_journal_boots(self, node: str) -> list[dict[str, Any]]:
         """The boots in the journal of a node, oldest first. index is the boot for node_journal. The
@@ -331,8 +320,8 @@ class ReadTools:
         and its number of rules. With chain: the first max_rules rules of that chain.
 
         Returns:
-            Without chain: the count of rules and the count for each chain. With chain: rules_total
-            and the first max_rules rules.
+            Without chain: the count of rules and the count for each chain. With chain: rules_total,
+            truncated (true if the chain has more than max_rules rules) and the first max_rules rules.
 
         Raises:
             ToolError: the node is not in the site; max_rules is less than 1; the table has no such chain. A
@@ -349,7 +338,13 @@ class ReadTools:
         if chain not in chains:
             raise ToolError(f"{node}: table {table} has no chain {chain}")
         rules = chains[chain]
-        return {"table": table, "chain": chain, "rules_total": len(rules), "rules": rules[:max_rules]}
+        return {
+            "table": table,
+            "chain": chain,
+            "rules_total": len(rules),
+            "truncated": len(rules) > max_rules,
+            "rules": rules[:max_rules],
+        }
 
     def node_containers(self, node: str, state: str | None = None) -> list[dict[str, Any]]:
         """The containers of the container runtime on a node, also the exited ones, oldest first.
@@ -415,7 +410,7 @@ class ReadTools:
         has a limit: a larger value or no value gives the limit.
 
         Returns:
-            more (true if the list has as many items as the limit: the API can have more) and the items.
+            truncated (true if the limit cut the list: the API has more) and the items.
             The items are empty if none matches.
 
         Raises:
@@ -432,24 +427,25 @@ class ReadTools:
             field_selector=field_selector,
             limit=max_items,
         )
-        return {"more": self._more(len(found), max_items), "items": [redact(i) for i in found]}
+        return {"truncated": found.truncated, "items": [redact(i) for i in found]}
 
     def k8s_logs(
         self, namespace: str, pod: str, container: str | None = None, tail: int = 2000, previous: bool = False
-    ) -> str | None:
+    ) -> dict[str, Any] | None:
         """The log of a container of a pod: the last `tail` lines, at most the max_log_bytes of the profile
         (the API cuts the rest). previous=true gives the log of the container before its last restart.
 
         Returns:
-            The log, or null if the pod or the container does not exist, or (previous=true) if the
-            container has no earlier run.
+            truncated (true if the log is longer than max_log_bytes) and the log. null if the pod or the
+            container does not exist, or (previous=true) if the container has no earlier run.
 
         Raises:
             ToolError: tail is less than 1; a name has a wrong form; the API refuses the call. A failure of
                 ktest-api (the API, the time) also gives a ToolError with its message."""
         if tail < 1:
             raise ToolError("tail must be 1 or more")
-        return ask(self.api.k8s.logs, namespace, pod, container=container, tail=tail, previous=previous)
+        found = ask(self.api.k8s.logs, namespace, pod, container=container, tail=tail, previous=previous)
+        return {"truncated": found.truncated, "log": found.text} if found is not None else None
 
     def k8s_events(
         self,
@@ -464,7 +460,7 @@ class ReadTools:
         profile has a limit: a larger value or no value gives the limit.
 
         Returns:
-            more (true if the list has as many items as the limit: the API can have more) and the items.
+            truncated (true if the limit cut the list: the API has more) and the items.
             The items are empty if none matches.
 
         Raises:
@@ -477,7 +473,7 @@ class ReadTools:
             warnings_only=warnings_only,
             limit=max_items,
         )
-        return {"more": self._more(len(events), max_items), "items": [event_row(e) for e in events]}
+        return {"truncated": events.truncated, "items": [event_row(e) for e in events]}
 
     def k8s_nodes(self, max_items: int | None = None) -> dict[str, Any]:
         """The nodes as the API sees them: the conditions (Ready, MemoryPressure, DiskPressure, ...),
@@ -485,14 +481,14 @@ class ReadTools:
         the first max_items nodes. The profile has a limit: a larger value or no value gives the limit.
 
         Returns:
-            more (true if the list has as many items as the limit: the API can have more) and one item for
+            truncated (true if the limit cut the list: the API has more) and one item for
             each node.
 
         Raises:
             ToolError: max_items is less than 1; the API refuses the call. A failure of ktest-api (the
                 API, the time) also gives a ToolError with its message."""
         nodes = ask(self.api.k8s.nodes, limit=max_items)
-        return {"more": self._more(len(nodes), max_items), "items": [node_row(n) for n in nodes]}
+        return {"truncated": nodes.truncated, "items": [node_row(n) for n in nodes]}
 
     def k8s_pods(
         self,
@@ -506,7 +502,7 @@ class ReadTools:
         limit.
 
         Returns:
-            more (true if the list has as many items as the limit: the API can have more) and the items.
+            truncated (true if the limit cut the list: the API has more) and the items.
             The items are empty if none matches.
 
         Raises:
@@ -515,7 +511,7 @@ class ReadTools:
                 ToolError with its message."""
         pods = ask(self.api.k8s.pods, namespace=namespace, selector=selector, node=node, limit=max_items)
         rows = [{k: v for k, v in dataclasses.asdict(p).items() if k != "raw"} for p in pods]
-        return {"more": self._more(len(pods), max_items), "items": rows}
+        return {"truncated": pods.truncated, "items": rows}
 
     def ci_build_log(
         self,
@@ -534,7 +530,8 @@ class ReadTools:
         - match: only the lines that contain this text (plain text, not a pattern). Each line then starts
           with its line number.
         The tool reads at most the ci_log_bytes of the profile; "truncated" is then true. "read" is the number of lines
-        read.
+        read. When truncated is true, the lines are the end of the part read (the first ci_log_bytes of the
+        stream), not the end of the build.
 
         Returns:
             found=false if the build does not exist. Else found=true, read, truncated and the log.
