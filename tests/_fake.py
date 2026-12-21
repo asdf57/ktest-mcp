@@ -282,6 +282,15 @@ elif words == ["timedatectl", "show"]:
 elif words == ["timeout", "-k", "1", "5", "timedatectl", "timesync-status"]:
     print("Failed to query server: The name org.freedesktop.timesync1 was not provided", file=sys.stderr)
     sys.exit(1)
+elif words == ["ps", "-eo", "pid=,ppid=,etimes=,stat=,comm:15=,args="]:
+    print("  900   800     0 R+   ps              ps -eo pid=,ppid=,etimes=,stat=,comm:15=,args=")  # ps lists itself
+elif words[:2] == ["dpkg-query", "-W"]:
+    print("bash\t5.2.37-2\tamd64\tii ")  # a real node has packages
+elif words[:3] == ["env", "LC_CTYPE=C.UTF-8", "df"]:
+    print("Type 1B-blocks Used Avail Inodes IUsed Mounted on Filesystem")  # df always gives its header
+    print("ext4 1000 400 600 100 10 / /dev/sda1")
+elif words[:2] == ["systemctl", "list-units"]:
+    print("kubelet.service loaded active running kubelet")  # a real node has units
 elif words == ["crictl", "ps", "-a", "-o", "json"]:
     print(json.dumps({"containers": []}))  # crictl prints the empty list, never an empty output
 elif words == ["crictl", "pods", "-o", "json"]:

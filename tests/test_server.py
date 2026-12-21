@@ -216,7 +216,7 @@ COMMANDS: dict[str, list[list[str]]] = {
     ],
     "node_units": [
         ["systemctl", "list-units", "--all", "--plain", "--no-legend", "--no-pager"],
-        ["systemctl", "show", "-p", UNIT_FIELDS, "--"],
+        ["systemctl", "show", "-p", UNIT_FIELDS, "--", "kubelet.service"],
     ],
     "node_images": [SUDO + ["crictl", "images", "-o", "json"]],
     "node_sandboxes": [SUDO + ["crictl", "pods", "-o", "json"], *CLOCK],
@@ -811,6 +811,7 @@ class ServerTest(unittest.TestCase):
 
     def test_event_and_node_rows(self) -> None:
         event = {
+            "metadata": {"name": "p.1"},  # each Kubernetes event has a name
             "type": "Warning",
             "reason": "BackOff",
             "message": "restarting",
