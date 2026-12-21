@@ -135,6 +135,10 @@ UNIT_FIELDS = (
 )
 
 # The exact commands of each read tool with BASE_ARGS on the fake site, as the node splits them.
+# The certificate links of the fake node: openssl reads the real path that the limit checks.
+LINKS = {
+    "/var/lib/kubelet/pki/kubelet-client-current.pem": "/var/lib/kubelet/pki/kubelet-client-2026-01-01-00-00-00.pem",
+}
 COMMANDS: dict[str, list[list[str]]] = {
     "nodes": [],
     "node_journal": [SUDO + JOURNAL + ["--boot=0", "-n", "1000"]],
@@ -174,7 +178,7 @@ COMMANDS: dict[str, list[list[str]]] = {
         if "*" not in c
         for cmd in (
             SUDO + ["realpath", "-e", "--", c],
-            SUDO + ["openssl", "x509", "-noout", "-subject", "-issuer", "-enddate", "-in", c],
+            SUDO + ["openssl", "x509", "-noout", "-subject", "-issuer", "-enddate", "-in", LINKS.get(c, c)],
         )
     ],
     "node_iptables_chains": [SUDO + ["iptables-save", "-t", "filter"]],
@@ -623,7 +627,9 @@ class ReadOnlyWiredTest(SiteTestCase):
         with open_platform(self.options(), READ) as api:
             ReadTools(ToolContext(api, READ, None)).node_certificates("w1")
         path = "/var/lib/kubelet/pki/kubelet-client-current.pem"
-        openssl = SUDO + ["openssl", "x509", "-noout", "-subject", "-issuer", "-enddate", "-in", path]
+        # openssl reads the real path (the file of the link) that the limit checks, not the link.
+        self.assertIn(SUDO + ["realpath", "-e", "--", path], self.node_commands())
+        openssl = SUDO + ["openssl", "x509", "-noout", "-subject", "-issuer", "-enddate", "-in", LINKS[path]]
         self.assertIn(openssl, self.node_commands())
         self.assertFalse([c for c in self.node_commands() if "kubelet-client-*.pem" in c])
 
