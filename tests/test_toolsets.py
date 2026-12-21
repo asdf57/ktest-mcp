@@ -10,7 +10,7 @@ import pathlib
 import unittest
 
 from ktest_mcp.profiles import PROFILES
-from ktest_mcp.tools.common import ToolContext
+from ktest_mcp.tools.common import ToolContext, tool_names
 
 TOOLS = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp" / "tools"
 
@@ -36,6 +36,13 @@ class ToolsetTest(unittest.TestCase):
             params = list(inspect.signature(cls.__init__).parameters)
             self.assertEqual(params, ["self", "ctx"], cls.__name__)
             self.assertIs(inspect.signature(cls.__init__).parameters["ctx"].annotation, ToolContext)
+
+    def test_the_tool_names_are_only_methods(self) -> None:
+        for cls in toolsets():
+            names = tool_names(cls)
+            self.assertNotIn("category", names, cls.__name__)
+            self.assertNotIn("read_only", names, cls.__name__)
+            self.assertTrue(all(callable(vars(cls)[n]) for n in names), cls.__name__)
 
     def test_the_categories_are_unique(self) -> None:
         categories = [vars(cls)["category"] for cls in toolsets()]

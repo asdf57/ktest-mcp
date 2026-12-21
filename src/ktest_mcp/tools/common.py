@@ -251,4 +251,4 @@ def tool_names(cls: type) -> list[str]:
 
     Raises:
         Nothing."""
-    return [name for name in vars(cls) if not name.startswith("_")]
+    return [name for name, value in vars(cls).items() if not name.startswith("_") and callable(value)]
