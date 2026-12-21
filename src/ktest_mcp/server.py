@@ -244,8 +244,8 @@ def main() -> None:
         "--profile",
         choices=list(PROFILES),
         default="read",
-        help="the tools and the limits of the server (default: read). read: only reads, with a read-only "
-        "Kubernetes client",
+        help="the tools and the limits of the server (default: read). read: only reads; Limits.read_only "
+        "refuses each write action",
     )
     parser.add_argument(
         "--http",

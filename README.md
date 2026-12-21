@@ -506,7 +506,7 @@ No tool reaches `node.run()`, `netns.run()`, or another arbitrary command. This 
 
 ktest-api enforces the `Limits` of the profile:
 
-- the Kubernetes requests (read-only, the kinds),
+- the write actions and the Kubernetes requests (read-only, the kinds),
 - the file reads (the allowed file paths),
 - the sizes and the times.
 
