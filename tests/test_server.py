@@ -530,13 +530,13 @@ class ServerTest(unittest.TestCase):
                 "nodeInfo": {"osImage": "Debian 13", "kubeletVersion": "v1.34.1"},
             },
         }
-        row = node_row(K8sNode.from_raw(full, raw=True))
+        row = node_row(K8sNode.from_raw(full))
         self.assertNotIn("raw", row)
-        self.assertEqual(node_row(K8sNode.from_raw(full, raw=True), include_raw=True)["raw"], full)
+        self.assertEqual(node_row(K8sNode.from_raw(full, raw=True))["raw"], full)
         self.assertEqual(row["taints"], [{"key": "k", "value": "", "effect": "NoSchedule"}])
         self.assertEqual(
             row["conditions"][0],
-            {"type": "Ready", "status": "True", "reason": "KubeletReady", "lastTransitionTime": "t2"},
+            {"type": "Ready", "status": "True", "reason": "KubeletReady", "last_transition_time": "t2"},
         )
         self.assertEqual((row["os"], row["kubelet"]), ("Debian 13", "v1.34.1"))
 
@@ -703,7 +703,7 @@ class LimitTest(unittest.TestCase):
         self.assertEqual((found["truncated"], [n["name"] for n in found["items"]]), (True, ["a", "b"]))
         self.assertEqual(read.k8s_pods(limit=5), {"truncated": False, "items": []})
         self.assertEqual(read.k8s_events(), {"truncated": False, "items": []})
-        api.k8s.nodes.assert_called_once_with(limit=2, raw=True)
+        api.k8s.nodes.assert_called_once_with(limit=2, raw=False)
         api.k8s.pods.assert_called_once_with(namespace=None, selector=None, node=None, limit=5, raw=False)
         api.k8s.events.assert_called_once_with(
             namespace=None, object_name=None, warnings_only=False, limit=READ.bounds.list_items, raw=False

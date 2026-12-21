@@ -676,8 +676,8 @@ class ReadTools:
             ToolError: limit is less than 1; the API refuses the call. A failure of ktest-api (the
                 API, the time) also gives a ToolError with its message."""
         size = bound(limit, self.profile.bounds.list_items, "limit")
-        nodes = ask(self.api.k8s.nodes, limit=size, raw=True)  # node_row reads .raw
-        return {"truncated": nodes.truncated, "items": [node_row(n, include_raw) for n in nodes]}
+        nodes = ask(self.api.k8s.nodes, limit=size, raw=include_raw)
+        return {"truncated": nodes.truncated, "items": [node_row(n) for n in nodes]}
 
     def k8s_pods(
         self,
@@ -820,40 +820,28 @@ def event_row(e: Event) -> dict[str, Any]:
     return api_row(row, e.raw)
 
 
-def node_row(n: K8sNode, include_raw: bool = False) -> dict[str, Any]:
-    """Get the fields of a Node object that tell its health. The typed fields come from K8sNode; the
-    reason and the time of each condition and the OS image come from .raw (K8sNode does not have them).
-    Get n from k8s.nodes(raw=True).
+def node_row(n: K8sNode) -> dict[str, Any]:
+    """Get the fields of a Node object that tell its health, from the typed fields of K8sNode.
 
     Returns:
         The name, the conditions, unschedulable, the taints, allocatable and the versions. A missing
-        field gives "", [] or {}. include_raw adds raw: the API object, with the values removed as in
-        k8s_get.
+        field gives "", [] or {}. raw: the API object with the values removed as in k8s_get, if n has it
+        (raw=True).
 
     Raises:
         Nothing."""
-    status = (n.raw or {}).get("status") or {}
-    raw_conditions = {c.get("type"): c for c in status.get("conditions") or [] if isinstance(c, dict)}
     row = {
         "name": n.name,
-        "conditions": [
-            {
-                "type": kind,
-                "status": state,
-                "reason": (raw_conditions.get(kind) or {}).get("reason") or "",
-                "lastTransitionTime": (raw_conditions.get(kind) or {}).get("lastTransitionTime") or "",
-            }
-            for kind, state in n.conditions.items()
-        ],
+        "conditions": [{"type": kind, **plain(c)} for kind, c in n.conditions.items()],
         "unschedulable": n.unschedulable,
         "taints": as_dicts(n.taints),
         "allocatable": n.allocatable,
         "kubelet": n.kubelet_version,
         "kernel": n.kernel_version,
-        "os": (status.get("nodeInfo") or {}).get("osImage") or "",
+        "os": n.os_image,
         "runtime": n.container_runtime,
     }
-    return api_row(row, n.raw if include_raw else None)
+    return api_row(row, n.raw)
 
 
 INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a site. Start with nodes.
