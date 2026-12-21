@@ -38,7 +38,7 @@ from typing import Any, override
 
 import anyio
 import uvicorn
-from ktest_api import Platform, concourse
+from ktest_api import Platform, SharedConnectionConfig, concourse
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
@@ -319,7 +319,7 @@ def open_platform(a: argparse.Namespace, profile: Profile) -> Platform:
         context=a.context,
         user=a.user,
         ssh_options=ssh_options(a.known_hosts),
-        share_connections=True,
+        share_connections=SharedConnectionConfig(),
         limits=profile.limits,
     )
 
