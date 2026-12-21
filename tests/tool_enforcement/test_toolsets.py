@@ -15,7 +15,7 @@ from ktest_mcp.profiles import PROFILES
 from ktest_mcp.tools import ToolContext
 from ktest_mcp.utils import tool_names
 
-TOOLS = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp" / "tools"
+TOOLS = pathlib.Path(__file__).parents[2] / "src" / "ktest_mcp" / "tools"
 
 
 def toolsets() -> list[type]:

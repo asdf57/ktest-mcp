@@ -3,7 +3,7 @@
 Each module in this package holds one toolset and nothing else:
 - read.py: ReadTools. They read and change nothing.
 - probe.py: ProbeTools. The probes between two pods, and the DNS query from a pod.
-tests/test_toolsets.py fails if a module here holds more than its toolset.
+tests/tool_enforcement/test_toolsets.py fails if a module here holds more than its toolset.
 
 The parts that the toolsets share are modules of ktest_mcp, not of this package:
 - utils.py: ask(), plain(), bound(), literal(), check_match(), the pod lookup and the parsers.
@@ -26,8 +26,8 @@ The rules for each tool:
 - Only tools/probe.py sends a probe or a DNS query.
 - Each call of ktest-api that can return much data gets its size from bound().
 
-The static checks (tests/test_no_run.py, tests/test_no_probe.py, tests/test_bounds.py) scan each module of
-ktest_mcp, except a short EXEMPT list in each test with the reason for each entry. A new module is in the
+The static checks in tests/tool_enforcement/ (test_no_run.py, test_no_probe.py, test_bounds.py) scan each
+module of ktest_mcp, except a short EXEMPT list in each test with the reason for each entry. A new module is in the
 scan automatically."""
 
 import dataclasses

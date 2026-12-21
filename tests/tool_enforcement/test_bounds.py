@@ -18,7 +18,7 @@ from ktest_mcp.profiles import PROFILES
 from ktest_mcp.tools import ToolContext
 from ktest_mcp.tools.read import ReadTools
 
-SRC = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp"
+SRC = pathlib.Path(__file__).parents[2] / "src" / "ktest_mcp"
 
 # The methods of ktest-api that can return much data, and the keyword that bounds each.
 SIZED = {

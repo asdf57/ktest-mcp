@@ -1,11 +1,13 @@
 """The read tools: ReadTools (they change nothing). Each public method of a tool class is a tool.
 
 A tool calls only methods of ktest-api that run a fixed command or a fixed API request. No tool calls
-node.run() or netns.run(): ktest-api cannot judge an arbitrary command. tests/test_no_run.py fails if one does.
+node.run() or netns.run(): ktest-api cannot judge an arbitrary command.
+tests/tool_enforcement/test_no_run.py fails if one does.
 
 The Limits of the profile (ktest-api) refuse a kind or a path. The Bounds of the profile bound the size:
 each call of ktest-api that can return much data gets its size parameter (limit=, tail=, max_bytes=) from
-bound(). tests/test_bounds.py fails if a call has no size parameter. A tool has no numeric default of its own."""
+bound(). tests/tool_enforcement/test_bounds.py fails if a call has no size parameter.
+A tool has no numeric default of its own."""
 
 import collections
 import re

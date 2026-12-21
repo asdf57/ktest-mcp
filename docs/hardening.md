@@ -14,7 +14,7 @@ No tool reaches `node.run()`, `netns.run()`, or another arbitrary command. This 
 - Thus `Limits` cannot make an arbitrary command safe.
 - Thus ktest-mcp never gives one to an agent.
 
-`tests/test_no_run.py` enforces the rule. It fails if the tool code:
+`tests/tool_enforcement/test_no_run.py` enforces the rule. It fails if the tool code:
 
 - calls `.run(` or `run_command`,
 - imports or names `subprocess`,
@@ -24,7 +24,7 @@ No tool reaches `node.run()`, `netns.run()`, or another arbitrary command. This 
 
 A probe sends test packets. Only the probe tools (`ProbeTools`, `src/ktest_mcp/tools/probe.py`) send one.
 
-`tests/test_no_probe.py` enforces the rule. It fails if:
+`tests/tool_enforcement/test_no_probe.py` enforces the rule. It fails if:
 
 - a file in `tools/` other than `probe.py` uses `probe`, `dns`, `Target`, `net` or `ProbeTools`,
 - an attribute `run` in `tools/probe.py` is not the `run()` of a probe (`x.probe(...).run`).

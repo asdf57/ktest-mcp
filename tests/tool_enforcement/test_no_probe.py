@@ -12,7 +12,7 @@ from ktest_mcp.tools import probe
 from ktest_mcp.tools.probe import ProbeTools
 from ktest_mcp.utils import tool_names
 
-SRC = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp"
+SRC = pathlib.Path(__file__).parents[2] / "src" / "ktest_mcp"
 TOOLS = SRC / "tools"
 
 # The modules that may name a probe. Each other module of the package is checked.

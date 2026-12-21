@@ -11,7 +11,7 @@ from ktest_mcp.tools.probe import ProbeTools
 from ktest_mcp.tools.read import ReadTools
 from ktest_mcp.utils import tool_names
 
-SRC = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp"
+SRC = pathlib.Path(__file__).parents[2] / "src" / "ktest_mcp"
 
 # The texts that tell of a command that the tool code builds itself.
 FORBIDDEN_TEXT = ("run_command", "subprocess", "sh -c", "shell")

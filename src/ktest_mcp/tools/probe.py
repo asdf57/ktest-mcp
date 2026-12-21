@@ -11,8 +11,8 @@ and the record type (A, AAAA, SRV, PTR). It cannot select a port or a count.
 The tools call only `pod_netns(pod).probe(...).run()` of ktest-api. The probe of ktest-api sends 3 echo
 requests 0.2 s apart and waits 2 s for each reply. pod_path also runs tcpdump in the target pod: it
 captures only the headers of the echo requests to the target, at most 3 packets on each interface, for
-about 4 s. tests/test_no_run.py checks that each run() in this module is the run() of a probe, and
-tests/test_no_probe.py checks that the read tools send no probe."""
+about 4 s. tests/tool_enforcement/test_no_run.py checks that each run() in this module is the run() of a probe, and
+tests/tool_enforcement/test_no_probe.py checks that the read tools send no probe."""
 
 from typing import Any, ClassVar, Literal
 

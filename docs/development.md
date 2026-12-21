@@ -21,7 +21,7 @@ Each module in `tools/` holds one toolset and nothing else. Put a shared helper 
 - Each test has a short exempt list, with a reason for each entry.
 - A new module is in the scan automatically.
 
-`tests/test_toolsets.py` fails if:
+`tests/tool_enforcement/test_toolsets.py` fails if:
 
 - a toolset breaks the contract,
 - a module in `tools/` holds more than its toolset,
