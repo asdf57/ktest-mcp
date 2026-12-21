@@ -122,15 +122,16 @@ A profile holds each setting that decides what an agent may touch, and how much.
 - The server selects one profile at start (`--profile`).
 - The profile stays the same while the server runs.
 - To add or change a profile, edit `src/ktest_mcp/profiles.py`.
-- Each entry of `PROFILES` gives each setting, and each field of `Limits`. The class `Profile` has no defaults.
+- Each entry of `PROFILES` gives each setting, each field of `Limits` and each field of `Bounds`.
+  The classes `Profile` and `Bounds` have no defaults.
 
 A profile has these settings:
 
 - `tools`: the tool classes. ktest-mcp decides which methods of ktest-api an agent can reach.
 - `limits`: a `ktest_api.Limits`. ktest-mcp holds the values. ktest-api enforces them.
   A refused call raises `ktest_api.Refused`, and nothing goes to the node or to the API.
+- `bounds`: a `Bounds`: the most data of one answer of a tool (see [The bounds](#the-bounds)). ktest-mcp holds and applies them.
 - `rate_limit`: the most calls of each tool in each minute (a sliding window of 60 seconds). `None` is no limit.
-- `ci_log_bytes`: the most bytes of a build log that `ci_build_log` reads.
 
 ### The profiles `read` and `diagnose`
 
@@ -139,7 +140,7 @@ There are two profiles:
 - `read`: the read tools. They change nothing.
 - `diagnose`: the read tools and the probe tools. A probe sends test packets between two pods. It changes no state.
 
-The two profiles have the same limits.
+The two profiles have the same limits and the same bounds.
 
 | Setting | `read` | `diagnose` |
 |---------|--------|------------|
@@ -148,13 +149,15 @@ The two profiles have the same limits.
 | `limits.kinds` | the kinds of `k8s_get` and `k8s_list` (no Secret) | the same |
 | `limits.allowed_file_paths` | see the list below | the same |
 | `limits.allowed_certificate_paths` | the certificates of kubeadm and of the kubelet (see below) | the same |
-| `limits.max_file_bytes` | 65536 | 65536 |
-| `limits.max_items` | 500 | 500 |
-| `limits.max_entries` | 1000 | 1000 |
-| `limits.max_log_bytes` | 1 MiB | 1 MiB |
 | `limits.max_seconds` | 30 | 30 |
+| `bounds.list_items` | 5000 | 5000 |
+| `bounds.file_bytes` | 65536 | 65536 |
+| `bounds.journal_entries` | 1000 | 1000 |
+| `bounds.log_lines` | 200 | 200 |
+| `bounds.log_bytes` | 1 MiB | 1 MiB |
+| `bounds.ci_log_bytes` | 200 MB (200000000) | 200 MB (200000000) |
+| `bounds.iptables_rules` | 500 | 500 |
 | `rate_limit` | `None` (no rate limit) | `None` (no rate limit) |
-| `ci_log_bytes` | 200 MB (200000000) | 200 MB (200000000) |
 
 With `read_only`, each write action of ktest-api raises `Refused` before anything goes out.
 The Kubernetes client also refuses each request that is not a GET.
@@ -240,28 +243,51 @@ The certificate paths are separate from the file paths:
 
 ### The limits
 
-- `max_file_bytes`: the most bytes of a file in one answer of `node_file`.
-- `max_items`: the most objects in one answer of `k8s_list`, `k8s_events`, `k8s_nodes` and `k8s_pods`.
-- `max_entries`: the most journal entries in one answer of `node_journal` and `node_kernel_problems`.
-- `max_log_bytes`: the most bytes of a container log in one answer of `k8s_logs` and `node_container_logs`.
-  For `node_container_logs`, the bytes include the time of each line.
+`Limits` of ktest-api has one limit of time:
+
 - `max_seconds`: the longest time of each node command and each Kubernetes request.
 
-The limit arguments of the tools are `max_items` and `max_entries`:
+`Limits` has no size limit. The sizes are in `Bounds`.
 
-- `max_items` (`k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods`): the API sends at most this many objects.
-- `max_entries` (`node_journal`): the node sends only the newest entries that match, at most this many.
-- A call without a limit argument gets the limit of the profile.
-- A call with a larger value gets the limit of the profile.
+### The bounds
+
+`Bounds` holds the most data of one answer.
+ktest-mcp applies a bound with one function: `bound(argument, ceiling)`.
+
+- A call without the size argument gets the bound.
+- A call with a larger value gets the bound.
 - A call with a smaller value gets that value.
+- A value smaller than 1 is an error.
 
-Other arguments select a part of the answer. The profile has no limit for them:
+The tools give the bound to ktest-api as a size parameter, so less data comes from the source:
 
-- `keep` (`node_kernel_problems`): the answer holds only the first `keep` entries. `matched` counts each entry.
-- `tail` (`k8s_logs`, `node_container_logs`): the last lines of the log.
-- `interface` (`node_neighbors`): only the entries of that interface.
-- `max_rules` (`node_iptables`): the first rules of a chain.
-- `lines`, `start` and `match` (`ci_build_log`): the lines of the build log.
+- `limit`: the first N items of a list.
+- `tail`: the newest N lines or entries.
+- `max_bytes`: at most N bytes.
+
+| Tool | Size argument | Bound (`Bounds`) | Filters |
+|------|---------------|------------------|---------|
+| `node_journal` | `tail` | `journal_entries` | `units`, `text`, `boot`, `since`, `until`, `priority`, `kernel` |
+| `node_kernel_problems` | `tail` | `journal_entries` | `boot` |
+| `node_file` | - | `file_bytes` | `path` |
+| `node_resources` | - | `file_bytes` (each file) | - |
+| `node_container_logs` | `tail` | `log_lines`, and `log_bytes` for the bytes | `container` |
+| `node_containers` | - | - | `state`, `pod`, `name` |
+| `node_iptables` | `limit` | `iptables_rules` | `table`, `chain` |
+| `k8s_list` | `limit` | `list_items` | `kind`, `namespace`, `all_namespaces`, `label_selector`, `field_selector` |
+| `k8s_events` | `limit` | `list_items` | `namespace`, `object_name`, `warnings_only` |
+| `k8s_nodes` | `limit` | `list_items` | - |
+| `k8s_pods` | `limit` | `list_items` | `namespace`, `selector`, `node` |
+| `k8s_logs` | `tail` | `log_lines`, and `log_bytes` for the bytes | `container`, `previous` |
+| `ci_build_log` | `tail` | `log_lines`, and `ci_log_bytes` for the bytes that it reads | `attempt`, `start`, `match` |
+
+Other arguments select a part of the answer:
+
+- `interface` (`node_neighbors`, `node_fdb`, `node_link`): only the entries of that interface.
+- `pattern` (`node_packages`) and `name` (`node_processes`): only the matching rows.
+- `start` (`ci_build_log`): `tail` lines from the line `start`, not the last lines.
+
+The other tools give small answers. They have no size argument.
 
 ### The rate limit
 
@@ -513,24 +539,23 @@ A probe has fixed settings:
 ### Raw data
 
 The answer of a tool has the fields that ktest-api reads, not the raw data.
-The argument `include_raw` adds it.
+The argument `include_raw` adds it, only on the Kubernetes tools.
 
-- With `include_raw: true`, each object of the answer has `raw`: what the node or the API sent.
-- Without it, the answer has no `raw`.
-- These tools take it: `node_journal`, `node_kernel_problems`, `node_journal_boots`, `node_processes`,
-  `node_packages`, `node_filesystems`, `node_certificates`, `node_containers`, `node_interfaces`,
-  `node_link`, `node_fdb`, `node_neighbors`, `node_sockets`, `node_routes`, `node_facts`, `node_devices`,
-  `node_units`, `k8s_events`, `k8s_nodes`, `k8s_pods`.
+- These tools take it: `k8s_events`, `k8s_nodes`, `k8s_pods`.
+- With `include_raw: true`, each object of the answer has `raw`: what the API sent.
 - The tool removes the values of a Kubernetes object as `k8s_get` does (env values, for example).
-- `node_journal`, `node_kernel_problems` and `node_units` then read all the fields (more data).
+- The node tools have no `include_raw`.
+  Their raw data can hold a secret that no tool can find: the `Environment=` of a systemd unit, the field
+  `_CMDLINE` of a journal entry.
 
 ### In CI
 
 `ci_build_log` gives the log of a Concourse build, or of a rerun.
 
-- It gives the last `lines` lines, or `lines` lines from the line `start`.
+- It gives the last `tail` lines, or `tail` lines from the line `start`.
+- The bound of `tail` is `bounds.log_lines` (200 in `read`).
 - With `match`, it gives only the lines that contain that text.
-- It reads at most the `ci_log_bytes` of the profile (200 MB in `read`).
+- It reads at most `bounds.ci_log_bytes` of the log (200 MB in `read`).
 
 The tool is available only if the server starts with `--concourse-url`.
 The server reads the password from `$CONCOURSE_PASSWORD`.
@@ -570,16 +595,17 @@ ktest-api enforces the `Limits` of the profile:
 
 - the write actions and the Kubernetes requests (read-only, the kinds),
 - the file reads (the allowed file paths),
-- the sizes and the times.
+- the time of a call (`max_seconds`).
 
 ktest-mcp decides which methods of ktest-api an agent can reach.
 
 ktest-mcp also keeps:
 
+- the bounds of each answer (`Bounds`),
 - the rate limit,
 - the lock of each node,
 - the length of a search text (at most 200 characters),
-- the removal of secret values,
+- the removal of secret values in Kubernetes objects,
 - the audit line.
 
 ### A read-only client
@@ -634,7 +660,7 @@ See [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.m
 - ktest-api resolves the path with `realpath -e -- <path>`. The real path must also match a pattern.
 - Thus `/sys/class/net/eth0/device/config` (a symlink to a PCI device) is refused.
 - The list is narrow: some reads under `/proc` and `/sys` have side effects (an automount, a new device).
-- The read is `timeout -k 2 <max_seconds> head -c <max_file_bytes + 1> -- <path>`.
+- The read is `timeout -k 2 <max_seconds> head -c <file_bytes + 1> -- <path>`.
 - `node_file` gives no timeout. ktest-api uses the smaller of its default (60 s) and `max_seconds` (30 s in `read`).
 - Thus the node ends a read that blocks (a FIFO).
 - The permissions of the SSH user are the other limit.
@@ -656,30 +682,47 @@ See [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.m
 - A name and an address of one node share one lock.
 - A name that is not a node of the site gets no lock. The tool refuses it.
 
-### Limited answers
+### What the server does not remove
 
-The limits apply where the data is, so less data comes to the server:
+The server removes values only in Kubernetes objects (see [Removed values](#removed-values)).
+It removes nothing in these answers:
+
+- the messages of the journal (`node_journal`, `node_kernel_problems`),
+- the logs (`k8s_logs`, `node_container_logs`, `ci_build_log`),
+- the content of a file (`node_file`),
+- the command line of a process (`node_processes`).
+
+A secret in this data goes to the agent.
+Thus the allowed file paths are narrow, and the agent sees only what the SSH user can read.
+
+### Bounded answers
+
+The bounds apply where the data is, so less data comes to the server:
 
 - `journalctl -n` for the journal,
+- `crictl logs --tail --limit-bytes` for a container log,
 - the `limit` of an API list,
 - the `limitBytes` of a pod log,
 - `head -c` for a file.
 
 ### A cut answer
 
-Each answer that a limit can cut has the field `truncated`.
-`truncated` is `true` if the source had more than the answer holds.
+The rule of ktest-api: `truncated` is `true` when `limit` or `max_bytes` cut the result.
+`tail` selects the newest data and never sets it: older data is expected.
 
-- `k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods`: the API has more objects.
-- `node_journal`, `node_kernel_problems`: the journal has more matching entries.
-- `k8s_logs`, `node_container_logs`: the log is longer than `max_log_bytes`.
-- `node_file`: the file is longer than `max_file_bytes`.
-- `node_iptables` with `chain`: the chain has more than `max_rules` rules.
-- `ci_build_log`: the build log is longer than `ci_log_bytes`.
+Thus these answers have the field `truncated`:
+
+- `k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods`: the API has more objects than `limit`.
+- `k8s_logs`, `node_container_logs`: the log is longer than `bounds.log_bytes`.
+- `node_file`: the file is longer than `bounds.file_bytes`.
+- `node_iptables` with `chain`: the chain has more than `limit` rules.
+- `ci_build_log`: the build log is longer than `bounds.ci_log_bytes`.
   The lines are then the end of the part that the tool read, not the end of the build.
 
+`node_journal` and `node_kernel_problems` have no `truncated`: their size argument is `tail`.
+
 ktest-api finds a cut without a guess.
-It asks for one item, entry or byte more than the limit.
+It asks for one item or byte more than the limit.
 If that one comes, the source has more.
 For an API list, the API sends a `continue` token.
 
