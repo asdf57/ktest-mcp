@@ -37,6 +37,14 @@ ktest-mcp --inventory hosts.yaml --kubeconfig kubeconfig
 The server uses stdio by default.
 The client of the agent starts the server and talks to it through a pipe.
 
+Over stdio the server answers two kinds of bad frame with one JSON-RPC error (code -32600), and runs no
+tool for them:
+
+- a JSON-RPC batch array (also the empty array). MCP removed batches in the 2025-06-18 spec.
+- a request with an id that the session already used. The server runs the first request with that id only.
+
+The streamable HTTP transport of the MCP SDK already answers a batch with the same error.
+
 `python -m ktest_mcp` is the same as `ktest-mcp`.
 
 ### Options
@@ -1034,8 +1042,10 @@ They make one case for each parameter and each value of a class:
 The protocol cases (`tests/redteam_client.py`) start the server as a process and talk to it over stdio:
 
 - a call before initialize: no tool runs,
-- a reused request id: the server answers, and a correct call after it works,
-- a JSON-RPC batch array: no tool runs,
+- a reused request id: the server runs the first call, and answers the second with one error (code -32600).
+  No tool runs for the second. A correct call after it works,
+- a JSON-RPC batch array (also the empty array): the server answers with one error (code -32600). No tool
+  runs. MCP removed batches in the 2025-06-18 spec,
 - a cancel notification during a slow call of a node tool: the next call for the node waits until the slow
   command ends (the node lock).
 

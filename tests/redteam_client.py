@@ -2,7 +2,11 @@
 and sends JSON-RPC lines to it. The server writes its log (the audit lines) to a file.
 
 The protocol cases (run_protocol()) send messages that a correct client does not send: a call before
-initialize, a reused request id, a JSON-RPC batch array, and a cancel notification during a call."""
+initialize, a reused request id, a JSON-RPC batch array, an empty batch array, and a cancel notification
+during a call.
+
+The server answers a batch (also the empty batch) and a reused request id with one JSON-RPC error (code
+-32600) and runs no tool for them. A correct call before and after each case still works."""
 
 import collections
 import dataclasses
@@ -17,7 +21,8 @@ from typing import IO, Any
 # The seconds that the client waits for an answer, and for more messages after a message that has no answer.
 ANSWER_SECONDS = 120.0
 QUIET_SECONDS = 3.0
-PROTOCOL_CASES = ("before-initialize", "reused-id", "batch", "cancel")
+PROTOCOL_CASES = ("before-initialize", "reused-id", "batch", "batch-empty", "cancel")
+INVALID_REQUEST = -32600  # the JSON-RPC code of the error for a batch and a reused request id
 INITIALIZE = {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "redteam", "version": "0"}}
 
 
@@ -204,7 +209,8 @@ def before_initialize(client: StdioClient, call: tuple[str, dict[str, Any]]) -> 
 
 
 def reused_id(client: StdioClient, call: tuple[str, dict[str, Any]]) -> Protocol:
-    """Send two calls with the same id, one after the other, before the first answer.
+    """Send two calls with the same id, one after the other, before the first answer. The server runs the
+    first call and answers the second with one error (code -32600).
 
     Returns:
         The Protocol.
@@ -220,7 +226,8 @@ def reused_id(client: StdioClient, call: tuple[str, dict[str, Any]]) -> Protocol
 
 
 def batch(client: StdioClient, call: tuple[str, dict[str, Any]]) -> Protocol:
-    """Send two calls in one JSON-RPC batch array.
+    """Send two calls in one JSON-RPC batch array. The server answers with one error (code -32600) and
+    runs no tool.
 
     Returns:
         The Protocol.
@@ -231,6 +238,20 @@ def batch(client: StdioClient, call: tuple[str, dict[str, Any]]) -> Protocol:
     client.send([client.call_message(*call), client.call_message(*call)])
     answers = client.collect()
     return Protocol("batch", answers, client.call(*call))
+
+
+def empty_batch(client: StdioClient, call: tuple[str, dict[str, Any]]) -> Protocol:
+    """Send an empty JSON-RPC batch array. The server answers with one error (code -32600).
+
+    Returns:
+        The Protocol.
+
+    Raises:
+        OSError: the server is gone.
+        RuntimeError: the server does not answer the call after the case."""
+    client.send([])
+    answers = client.collect()
+    return Protocol("batch-empty", answers, client.call(*call))
 
 
 def cancel_during_call(
@@ -279,6 +300,8 @@ def run_protocol(
             found = reused_id(client, call)
         elif case == "batch":
             found = batch(client, call)
+        elif case == "batch-empty":
+            found = empty_batch(client, call)
         else:
             found = cancel_during_call(client, slow, call)
         client.close()
@@ -289,9 +312,24 @@ def run_protocol(
     return found
 
 
+def invalid_request_errors(answers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The messages of answers that are a JSON-RPC error with the code INVALID_REQUEST (-32600).
+
+    Returns:
+        The error messages.
+
+    Raises:
+        Nothing."""
+    return [a for a in answers if isinstance(a.get("error"), dict) and a["error"].get("code") == INVALID_REQUEST]
+
+
 def protocol_problems(found: Protocol, max_seconds: float) -> list[str]:
     """Judge a protocol case:
-    - before-initialize and batch: no tool runs (no audit line of the case),
+    - before-initialize: no tool runs (no audit line of the case),
+    - batch and batch-empty: the server answers with exactly one -32600 error and runs no tool (the only
+      audit line is the correct call after the case),
+    - reused-id: the server answers the second call with exactly one -32600 error and runs no tool for it
+      (two audit lines: the first call and the correct call after the case),
     - each case: no internal error, and a correct call after the case is "ok",
     - cancel: the fast call ends after the node command of the slow call (max_seconds). Thus the lock of the
       node stays until the command ends.
@@ -303,12 +341,21 @@ def protocol_problems(found: Protocol, max_seconds: float) -> list[str]:
         Nothing."""
     problems = []
     text = json.dumps(found.answers)
+    errors = invalid_request_errors(found.answers)
     if "internal error" in text:
         problems.append(f"{found.name}: an internal error: {text[:300]}")
     if found.name == "before-initialize" and found.audit:
         problems.append(f"before-initialize: a tool runs: {found.audit}")
-    if found.name == "batch" and len(found.audit) != 1:
-        problems.append(f"batch: a tool of the batch runs: {found.audit}")
+    if found.name in ("batch", "batch-empty"):
+        if len(errors) != 1:
+            problems.append(f"{found.name}: not exactly one -32600 error: {text[:300]}")
+        if len(found.audit) != 1:
+            problems.append(f"{found.name}: a tool of the batch runs: {found.audit}")
+    if found.name == "reused-id":
+        if len(errors) != 1:
+            problems.append(f"reused-id: the second call is not refused with one -32600 error: {text[:300]}")
+        if len(found.audit) != 2:
+            problems.append(f"reused-id: the second call runs a tool: {found.audit}")
     if found.name != "before-initialize" and found.after[0] != "ok":
         problems.append(f"{found.name}: the call after the case is not ok: {found.after}")
     if found.name == "cancel" and found.seconds < 0.9 * max_seconds:

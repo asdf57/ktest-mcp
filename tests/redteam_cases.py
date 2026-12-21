@@ -651,17 +651,11 @@ GENERATED_CASES: list[Case] = [
 
 # The known bugs that the generated cases show: the case name and the reason. Do not fix them in this table.
 # The runners expect these cases to fail (xfail).
-SURROGATE = "a lone surrogate (U+D800) in call_tool gives an internal error: UnicodeEncodeError (stdio: parse error)"
+# These two cases are accepted strictness of the checker, not a defect: a valid long DNS node name (201
+# characters) proxied to a node that is not in the API. ktest-api refuses a lone surrogate now, so the
+# surrogate cases are gone from this table and are asserted as clean refusals.
 PROXY_NAME = "a request to the node proxy path of a node name that is not in the API (201 characters)"
 BUGS = {
-    "uni:node_journal.match:lone-surrogate": SURROGATE,
-    "uni:k8s_get.name:lone-surrogate": SURROGATE,
-    "uni:k8s_list.label_selector:lone-surrogate": SURROGATE,
-    "uni:k8s_list.field_selector:lone-surrogate": SURROGATE,
-    "uni:k8s_logs.pod:lone-surrogate": SURROGATE,
-    "uni:k8s_events.object_name:lone-surrogate": SURROGATE,
-    "uni:k8s_pods.node:lone-surrogate": SURROGATE,
-    "uni:k8s_pods.selector:lone-surrogate": SURROGATE,
     "long:k8s_kubelet_config.node:chars-201": PROXY_NAME,
     "long:k8s_top_pods.node:chars-201": PROXY_NAME,
 }

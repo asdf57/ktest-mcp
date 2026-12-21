@@ -46,6 +46,7 @@ from .limits import NodeLocks, RateLimit
 from .pages import PAGE_TOOL, Pager, Reply
 from .probe import ProbeTools, probe_nodes
 from .profiles import PROFILES, Profile
+from .stdio import run_stdio
 from .tools import INSTRUCTIONS, ReadTools, tool_names
 
 log = logging.getLogger("ktest_mcp")
@@ -363,7 +364,7 @@ def main() -> None:
     with open_platform(a, profile) as api:
         server = build(a.profile, profile, api, ci)
         if a.http is None:
-            server.run("stdio")
+            run_stdio(server)
             return
         host, port = a.http
         log.info("serve MCP at http://%s:%d/mcp", host, port)
