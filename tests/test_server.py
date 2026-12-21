@@ -87,7 +87,7 @@ KERNEL_PROBLEMS = (
 UNIT_FIELDS = (
     "Id,LoadState,ActiveState,SubState,Result,NRestarts,InactiveExitTimestampMonotonic,"
     "ExecMainStartTimestampMonotonic,ActiveEnterTimestampMonotonic,ActiveExitTimestampMonotonic,"
-    "InactiveEnterTimestampMonotonic"
+    "InactiveEnterTimestampMonotonic,MainPID,ExecMainCode,ExecMainStatus,FragmentPath"
 )
 
 # The exact commands of each read tool with BASE_ARGS on the fake site, as the node splits them.
