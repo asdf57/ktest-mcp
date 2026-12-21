@@ -29,6 +29,10 @@ PRESSURE = ("cpu", "memory", "io")
 # The families of nftables: the argument family of node_nftables_chains and node_nftables.
 NftFamily = Literal["ip", "ip6", "inet", "arp", "bridge", "netdev"]
 
+# The states of the container runtime (CRI): the argument state of node_containers and node_sandboxes.
+ContainerState = Literal["created", "running", "exited", "unknown"]
+SandboxState = Literal["ready", "notready"]
+
 # The field of a row of k8s_top_pods that each value of its argument sort sorts by.
 TOP_SORT = {"cpu": "cpu_cores", "memory": "memory_bytes"}
 
@@ -95,15 +99,16 @@ def bound(arg: int | None, ceiling: int, name: str) -> int:
 
 
 def literal(text: str | None, chars: int, name: str) -> str | None:
-    """Check a free-text argument of the agent: at most `chars` characters.
+    """Check a text argument of the agent: None, or 1 to `chars` characters without a NUL. "" does not mean
+    "all": an absent argument does. A tool never drops a narrowing argument without a sign.
 
     Returns:
         The text as it is, or None for None.
 
     Raises:
-        ToolError: the text is longer than chars, or it has a NUL character."""
-    if text is not None and len(text) > chars:
-        raise ToolError(f"{name} must have at most {chars} characters")
+        ToolError: the text is empty, longer than chars, or it has a NUL character."""
+    if text is not None and not 1 <= len(text) <= chars:
+        raise ToolError(f"{name} must have 1 to {chars} characters")
     if text is not None and "\x00" in text:
         raise ToolError(f"{name} must not have a NUL character")
     return text
@@ -228,26 +233,17 @@ def tool_names(cls: type) -> list[str]:
     return [name for name, value in vars(cls).items() if not name.startswith("_") and callable(value)]
 
 
-def exact_units(units: list[str]) -> None:
-    """Check the units of node_journal: each is one exact unit name, not a glob. A glob ("*") selects the
-    journal of each unit. Returns nothing.
+def exact_units(units: list[str] | None) -> None:
+    """Check the units of node_journal: None (all units), or one or more exact unit names, not globs. A glob
+    ("*") selects the journal of each unit. [] does not mean "all units": None does. Returns nothing.
 
     Raises:
-        ToolError: a unit has "*", "?", "[" or "]"."""
-    for unit in units:
+        ToolError: units is [], or a unit has "*", "?", "[" or "]"."""
+    if units == []:
+        raise ToolError("units is []: give one or more units, or leave out units for all units")
+    for unit in units or []:
         if any(c in unit for c in "*?[]"):
             raise ToolError(f"units: {unit[:60]!r} is a glob: give an exact unit name")
-
-
-def check_match(match: str | None, chars: int) -> None:
-    """Check the argument match of a tool: 1 to `chars` characters. Returns nothing.
-
-    Raises:
-        ToolError: match is empty or longer than chars, or it has a NUL character."""
-    if match is not None and not 1 <= len(match) <= chars:
-        raise ToolError(f"match must have 1 to {chars} characters")
-    if match is not None and "\x00" in match:
-        raise ToolError("match must not have a NUL character")
 
 
 def get_node(api: Platform, name: str) -> Node:

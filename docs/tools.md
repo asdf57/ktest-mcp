@@ -52,7 +52,7 @@ See [Profiles](profiles.md).
 - `node_routes`: the IPv4 routes of the main table.
 - `node_route_rules`: the routing policy rules (ip rule).
 - `node_sockets`: the listening TCP and UDP sockets, with their processes.
-- `node_neighbors`: the neighbor table (ARP and NDP).
+- `node_neighbors`: the neighbor table (ARP and NDP). With `interface`, `null` if the node has no such interface.
 - `node_fdb`: the FDB of a bridge or a vxlan interface. For Flannel: the remote node of each VTEP MAC.
 - `node_link_stats`: the counters of one interface.
   The counters come from the kernel (`ip -s -s link`) and from the driver (`ethtool -S`).
@@ -90,6 +90,8 @@ See [Profiles](profiles.md).
 - `k8s_kubelet_config`: the configuration that the kubelet of a node uses now (configz).
 - `k8s_health`: the readyz and livez checks of the API server.
 - `k8s_get`, `k8s_list`: the objects of a fixed list of kinds.
+  - Without `namespace`, both use the namespace `default`.
+  - `k8s_list` with `all_namespaces: true` lists all namespaces. Then do not give `namespace`.
 
 ### The top tools
 

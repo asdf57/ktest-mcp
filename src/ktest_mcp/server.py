@@ -86,7 +86,8 @@ Answers:
   and one slice of items or text. Read hint first: give narrowing arguments, or call result_page(cursor, page).
 - The logs, the build log, the journal, the kernel problems and the events start on the last page: the newest
   data.
-- truncated: true tells that the source has more data than the answer. The hint tells what to do.
+- truncated: true tells that the source has more data than the answer. The hint tells what to do. The pages
+  do not set it: truncated=false with more than one page is the full answer.
 - A cursor lives in this server process until newer answers push it out. Then call the tool again."""
 
 log = logging.getLogger("ktest_mcp")

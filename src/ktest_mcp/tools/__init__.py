@@ -7,7 +7,7 @@ Each module in this package holds one toolset and nothing else:
 tests/tool_enforcement/test_toolsets.py fails if a module here holds more than its toolset.
 
 The parts that the toolsets share are modules of ktest_mcp, not of this package:
-- utils.py: ask(), plain(), bound(), literal(), check_match(), the pod lookup and the parsers.
+- utils.py: ask(), plain(), bound(), literal(), the pod lookup and the parsers.
 - logs.py: the log search of k8s_logs and node_container_logs.
 - rows.py: the JSON row of each ktest-api object.
 

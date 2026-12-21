@@ -9,8 +9,8 @@ It answers some reads:
 - `head -c N -- <path>`: the text of the file, a refusal, a missing file, or a FIFO that blocks until the
   end of `timeout`. /etc/kubernetes/admin.conf is a kubeconfig with a client key and a token,
   /etc/kubernetes/bad.conf is not valid YAML, and /etc/kubernetes/pki/ca.key is a private key.
-- two /proc files, the clock (date and /proc/uptime), `ip -j -d addr show` (eth0), and openssl (no
-  certificate).
+- two /proc files, the clock (date and /proc/uptime), `ip -j -d addr show` (eth0), `ip -j link show dev`
+  (only eth0 exists), and openssl (no certificate).
 - the commands of node.facts() (timesyncd does not run), and the commands of a probe from the pod env/p:
   its sandbox (crictl pods, inspectp with the DNS server 10.96.0.10), ip route get and ping. nsenter runs the
   command after "--".
@@ -242,6 +242,9 @@ elif words[:2] == ["openssl", "x509"]:
 elif words == ["ip", "-j", "-d", "addr", "show"]:
     print(json.dumps([{"ifname": "eth0", "mtu": 1500, "flags": ["UP"], "operstate": "UP",
                        "addr_info": [{"family": "inet", "local": "10.0.0.1", "prefixlen": 24}]}]))
+elif words[:5] == ["ip", "-j", "link", "show", "dev"] and words[5] != "eth0":
+    print(f'Device "{words[5]}" does not exist.', file=sys.stderr)
+    sys.exit(1)
 elif words == ["nft", "-j", "list", "ruleset"]:
     print(json.dumps({"nftables": NFT}))
 elif words[:5] == ["ip", "-j", "-s", "-s", "link"]:

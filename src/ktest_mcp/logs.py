@@ -15,7 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from .utils import (
     bound,
-    check_match,
+    literal,
 )
 
 if TYPE_CHECKING:
@@ -73,7 +73,7 @@ def log_query(
         ToolError: tail is less than 1; since or until is not an RFC 3339 time with a zone; match is empty, longer
             than text_arg_chars, or has a NUL; context is given without match, or is not 0 to bounds.log_context."""
     size = bound(tail, bounds.log_lines, "tail")
-    check_match(match, bounds.text_arg_chars)
+    literal(match, bounds.text_arg_chars, "match")
     if context is not None and match is None:
         raise ToolError("context needs match")
     if context is not None and not 0 <= context <= bounds.log_context:

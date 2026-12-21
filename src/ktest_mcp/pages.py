@@ -336,6 +336,7 @@ class Pager:
         """One page of a large answer of another tool. A tool sends a large answer in pages: its reply has
         count, page, pages, cursor, truncated, hint and fetched_at, and one page of items or text. Give the
         cursor of that reply and a page number from 1 to pages. The pages are a snapshot: they do not change.
+        truncated tells if the source has more data than the answer; the pages do not set it.
 
         Returns:
             The page, with the same header.

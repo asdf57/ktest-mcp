@@ -27,6 +27,7 @@ from ktest_api import (
     LogLine,
     Platform,
     Refused,
+    concourse,
 )
 from ktest_api.concourse import Build
 from ktest_api.cri import Container
@@ -333,6 +334,18 @@ def hostile_value(param: str, value: str) -> Any:
     if param == "path":
         return "/var/log/" + value
     return value
+
+
+def empty_values(schema: dict[str, Any]) -> list[tuple[str, Any]]:
+    """The empty value of each text argument ("") and each list argument ([]) of a tool schema."""
+    found = []
+    for param, prop in schema.get("properties", {}).items():
+        types = [prop.get("type")] + [s.get("type") for s in prop.get("anyOf", [])]
+        if "string" in types:
+            found.append((param, ""))
+        if "array" in types:
+            found.append((param, []))
+    return found
 
 
 def call(server: MCPServer, name: str, args: dict[str, Any]) -> Any:
@@ -1564,7 +1577,7 @@ class NewReadToolTest(SiteTestCase):
             [i["tags"] for i in read.node_images("w1", name="pause")["items"]], [["registry.k8s.io/pause:3.9"]]
         )
         self.assertEqual(read.node_images("w1", name="nginx")["items"], [])
-        with self.assertRaisesRegex(ToolError, "name must have at most"):
+        with self.assertRaisesRegex(ToolError, "name must have 1 to 200 characters"):
             read.node_images("w1", name="x" * 201)
         sandboxes = read.node_sandboxes("w1", namespace="env", state="ready")
         self.assertEqual([(s["name"], s["state"]) for s in sandboxes["items"]], [("p", "ready")])
@@ -1716,6 +1729,74 @@ class HostileInputTest(SiteTestCase):
         with self.assertRaisesRegex(ToolError, "not a systemd unit name"):
             ReadTools(ToolContext(self.t, READ, None)).node_journal("w1", units=["kubelet; id"])
         self.assertEqual(self.commands(), [])
+
+
+# The text and list arguments that take an empty value, with the reason. Each other one refuses it: "" or []
+# never means "all". To get all, the agent leaves out the argument.
+EMPTY_ALLOWED: dict[tuple[str, str], str] = {}
+
+
+class ConsistencyTest(SiteTestCase):
+    """The same answer for the same situation in each tool: an empty value is an error, a value outside a fixed
+    set is an error, and a thing that does not exist is null."""
+
+    def servers(self) -> list[MCPServer]:
+        """The servers of the profiles diagnose and privileged-read, with no rate limit. Their Concourse is
+        not there: ktest-api checks the names before it sends a request."""
+        ci = concourse.Concourse("http://127.0.0.1:9", "user", "password", timeout=2)
+        with self.assertLogs("ktest_mcp"):
+            return [
+                build(name, dataclasses.replace(PROFILES[name], rate_limit=None), self.t, ci)
+                for name in ("diagnose", "privileged-read")
+            ]
+
+    def test_an_empty_value_is_refused_in_each_tool(self) -> None:
+        checked = 0
+        for server in self.servers():
+            for name, tool in sorted(listed(server).items()):
+                for param, value in empty_values(tool.input_schema):
+                    if (name, param) in EMPTY_ALLOWED:
+                        continue
+                    args = dict(BASE_ARGS[name], **{param: value})
+                    with self.subTest(tool=name, param=param), self.assertLogs("ktest_mcp"):
+                        with self.assertRaises(ToolError):
+                            call(server, name, args)
+                    checked += 1
+        self.assertGreater(checked, 80)  # the test reaches each text argument
+
+    def test_a_state_outside_the_cri_states_is_refused(self) -> None:
+        server = self.servers()[0]
+        tools = listed(server)
+        for name, states in (
+            ("node_containers", ["created", "running", "exited", "unknown"]),
+            ("node_sandboxes", ["ready", "notready"]),
+        ):
+            prop = tools[name].input_schema["properties"]["state"]
+            self.assertIn({"enum": states, "type": "string"}, prop["anyOf"], name)  # the agent sees the states
+        for name, state in (("node_containers", "bogus"), ("node_containers", "exited; id"), ("node_sandboxes", "x")):
+            with self.subTest(tool=name, state=state), self.assertLogs("ktest_mcp"), self.assertRaises(ToolError):
+                call(server, name, {"node": "w1", "state": state})
+        self.assertEqual(self.remote_argv(), [])
+
+    def test_node_containers_matches_a_name_as_literal_text(self) -> None:
+        server = self.servers()[0]
+        for args in ({"name": "--all"}, {"pod": "--all"}):
+            with self.assertLogs("ktest_mcp"):
+                self.assertEqual(answer(server, "node_containers", dict(args, node="w1")), {"items": []})
+        self.assertNotIn("--all", [word for argv in self.remote_argv() for word in argv])
+
+    def test_each_interface_tool_gives_null_for_a_missing_interface(self) -> None:
+        server = self.servers()[0]
+        for name in ("node_link", "node_link_stats", "node_fdb", "node_neighbors"):
+            with self.subTest(tool=name), self.assertLogs("ktest_mcp"):
+                self.assertIsNone(answer(server, name, {"node": "w1", "interface": "nosuch0"}))
+                self.assertIsNotNone(answer(server, name, {"node": "w1", "interface": "eth0"}))
+
+    def test_k8s_list_takes_namespace_or_all_namespaces(self) -> None:
+        read = ReadTools(ToolContext(self.t, READ, None))
+        with self.assertRaisesRegex(ToolError, "namespace or all_namespaces"):
+            read.k8s_list("Pod", namespace="ns", all_namespaces=True)
+        self.assertEqual(self.api_calls(), [])
 
 
 class ProbeToolTest(SiteTestCase):

@@ -302,12 +302,15 @@ The other tools give small answers. They have no size argument.
 
 ### Other arguments that select a part
 
-- `interface` (`node_neighbors`, `node_fdb`, `node_link`): only the entries of that interface.
+- `interface` (`node_neighbors`, `node_fdb`, `node_link`, `node_link_stats`): only the entries of that interface.
+  If the node has no such interface, the answer is `null`.
 - `pattern` (`node_packages`) and `name` (`node_processes`): only the matching rows.
 - `package` and `since` (`node_apt_history`):
   - `package`: only the events that change the package.
   - `since`: only the events that start at that local time of the node or later.
 - `sort` (`k8s_top_pods`): `"cpu"` (the default) or `"memory"`. Another value is an error.
+- `state` (`node_containers`): `created`, `running`, `exited` or `unknown`. Another value is an error.
+- `state` (`node_sandboxes`): `ready` or `notready`. Another value is an error.
 - `start` (`ci_build_log`): `tail` lines from the line `start`, not the last lines.
 
 ### Free-text arguments
@@ -315,10 +318,22 @@ The other tools give small answers. They have no size argument.
 `text_arg_chars` bounds each free-text argument:
 
 - `match` of `node_journal`, `k8s_logs`, `node_container_logs`, `ci_build_log` and `node_link_stats`,
-- `name` of `node_processes`, `node_images` and `node_modules`.
+- `name` of `node_processes`, `node_images` and `node_modules`,
+- `pod` and `name` of `node_containers`,
+- `interface` of `node_link`, `node_link_stats` and `node_neighbors`,
+- `chain` of `node_iptables`, `table` and `chain` of `node_nftables`,
+- `namespace` of `k8s_top_pods`.
 
 A longer value is an error.
-A free-text argument with a NUL character is also an error, except for `name` of `node_processes`.
+A free-text argument with a NUL character is also an error.
+
+### An empty value
+
+An empty value is an error. It never means "all".
+
+- An empty text (`""`) is an error, in each tool.
+- `units: []` of `node_journal` is an error.
+- To get all, leave out the narrowing argument.
 
 `units` of `node_journal` takes exact unit names. A glob (`*`, `?`, `[`) is an error.
 

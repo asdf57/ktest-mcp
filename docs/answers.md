@@ -19,6 +19,11 @@ Beside `items` or `text`, an object can have context fields:
   The one exception is `truncated`: the tool gives it, and a page has it in the header.
 
 A narrowing argument that matches nothing gives `{"items": []}`, not `null`.
+An argument that names a thing that does not exist gives `null`.
+An example is `interface` of `node_neighbors` for an interface that the node does not have.
+
+An empty value (`""`, or `[]` for `units`) is an error. It does not mean "all".
+A value that is not in a fixed set (for example `state`) is an error, not `{"items": []}`.
 
 A test calls each tool through the server and checks this contract.
 
@@ -28,7 +33,8 @@ A test calls each tool through the server and checks this contract.
 |------|--------|
 | `nodes`, `node_processes`, `node_packages`, `node_journal_boots`, `node_filesystems`, `node_certificates` | `{items}` |
 | `node_apt_history` | `{items: [{start, end, commandline, requested_by, error, changes}]}`, newest first; the times are the local time of the node |
-| `node_containers`, `node_interfaces`, `node_neighbors`, `node_sockets`, `node_routes`, `node_route_rules` | `{items}` |
+| `node_containers`, `node_interfaces`, `node_sockets`, `node_routes`, `node_route_rules` | `{items}` |
+| `node_neighbors` | `{items}`, or `null` if the node has no interface with the name `interface` |
 | `node_devices`, `node_units`, `node_sandboxes`, `node_images`, `node_modules` | `{items}` |
 | `node_sysctls` | `{items: [{name, value}]}`; `value` is `null` if the kernel has no such sysctl |
 | `node_unit` | the unit, or `null` if systemd has no such unit |
@@ -79,7 +85,7 @@ A page has the header, then the context fields, then one slice of `items` or `te
 | `page` | the number of this page, from 1 |
 | `pages` | the count of pages |
 | `cursor` | the snapshot, for `result_page` |
-| `truncated` | `true` if the source has more data than the answer |
+| `truncated` | `true` if the source has more data than the answer. The pages do not set it: `false` with more than one page is the full answer |
 | `hint` | what to do next |
 | `fetched_at` | the time of the snapshot (Unix seconds) |
 
