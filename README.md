@@ -131,6 +131,7 @@ A profile has these settings:
 - `limits`: a `ktest_api.Limits`. ktest-mcp holds the values. ktest-api enforces them.
   A refused call raises `ktest_api.Refused`, and nothing goes to the node or to the API.
 - `bounds`: a `Bounds`: the most data of one answer of a tool (see [The bounds](#the-bounds)). ktest-mcp holds and applies them.
+- `rate_limit`: the most calls of each tool in each minute (a sliding window of 60 seconds). `None` is no limit.
 
 ### The profiles `read` and `diagnose`
 
@@ -156,6 +157,7 @@ The two profiles have the same limits and the same bounds.
 | `bounds.log_bytes` | 1 MiB | 1 MiB |
 | `bounds.ci_log_bytes` | 200 MB (200000000) | 200 MB (200000000) |
 | `bounds.text_arg_chars` | 200 | 200 |
+| `rate_limit` | 60 | 60 |
 
 With `read_only`, each write action of ktest-api raises `Refused` before anything goes out.
 The Kubernetes client also refuses each request that is not a GET.
@@ -288,6 +290,17 @@ The other tools give small answers. They have no size argument.
 
 `text_arg_chars` bounds each free-text argument: `text` of `node_journal` and `name` of `node_processes`.
 A longer value is an error.
+
+### The rate limit
+
+Each tool takes at most `rate_limit` calls in each minute (a sliding window of 60 seconds).
+
+- The profiles `read` and `diagnose` have 60: one call each second on average, for one agent.
+- Each tool has its own count.
+- There is no command line option for it.
+  To change it, give `rate_limit` a number (or `None`: no limit) in `profiles.py`.
+
+A call over the rate limit gets the error "rate limit: N calls per minute".
 
 ## Add the server to an agent
 
@@ -596,6 +609,7 @@ ktest-mcp decides which methods of ktest-api an agent can reach.
 ktest-mcp also keeps:
 
 - the bounds of each answer (`Bounds`),
+- the rate limit,
 - the lock of each node,
 - the length of each free-text argument (`text_arg_chars`),
 - the removal of secret values in Kubernetes objects,
@@ -749,7 +763,7 @@ The layout of `src/ktest_mcp/`:
 - `tools.py`: the read tools (`ReadTools`) and the instructions for the agent.
 - `probe.py`: the probe tools (`ProbeTools`) of the profile `diagnose`.
 - `redact.py`: the kinds of `k8s_get` and `k8s_list`, and the removal of secret values.
-- `limits.py`: the lock of each node.
+- `limits.py`: the limits that ktest-mcp enforces itself: the rate limit and the lock of each node.
 - `http.py`: the HTTP mode: the address, the token, and the Host and Origin checks.
 
 ```sh

@@ -1,7 +1,31 @@
-"""The lock of each node. ktest-api enforces the Limits of the profile, and the Bounds of the profile
-bound the size of each answer."""
+"""The limits that ktest-mcp enforces itself: the rate limit of each tool, and the lock of each node.
+ktest-api enforces the Limits of the profile."""
+
+import collections
 
 import anyio
+from mcp.server.mcpserver.exceptions import ToolError
+
+
+class RateLimit:
+    """At most per_minute calls of each tool in each 60 seconds (a sliding window), in this process."""
+
+    def __init__(self, per_minute: int) -> None:
+        """Keep the limit. Raises nothing."""
+        self.per_minute = per_minute
+        self.calls: dict[str, collections.deque[float]] = {}
+
+    def count(self, tool: str, now: float) -> None:
+        """Count one call of the tool at the time now (seconds, monotonic). Returns nothing.
+
+        Raises:
+            ToolError: the tool had per_minute calls in the last 60 seconds. The call is not counted."""
+        window = self.calls.setdefault(tool, collections.deque())
+        while window and now - window[0] >= 60:
+            window.popleft()
+        if len(window) >= self.per_minute:
+            raise ToolError(f"rate limit: {self.per_minute} calls per minute")
+        window.append(now)
 
 
 class NodeLocks:

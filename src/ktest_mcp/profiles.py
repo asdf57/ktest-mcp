@@ -10,7 +10,8 @@ A profile has three parts:
   certificate paths and the time. The permissions of the SSH user are a second limit of the file reads.
 - bounds: the Bounds. Each bounded tool gives its Bounds value to ktest-api as the size parameter of
   the call (limit=, tail=, max_bytes=). ktest-api has no size cap of its own.
-- tools: ktest-mcp uses it. It decides which methods of ktest-api an agent can reach.
+- tools and rate_limit: ktest-mcp uses them.
+  tools decides which methods of ktest-api an agent can reach.
 
 No tool reaches node.run() or netns.run(): ktest-api cannot judge an arbitrary command.
 
@@ -53,6 +54,7 @@ class Profile:
     tools: tuple[type, ...]  # the tool classes
     limits: Limits  # the guards that ktest-api enforces
     bounds: Bounds  # the most data of one tool call
+    rate_limit: int | None  # the most calls of each tool in each minute; None: no limit
 
 
 # node_file reads only a path that matches one of these patterns (fnmatch: "*" also matches "/"). ktest-api
@@ -130,6 +132,7 @@ PROFILES: dict[str, Profile] = {
             ci_log_bytes=200_000_000,
             text_arg_chars=200,
         ),
+        rate_limit=60,  # calls of each tool in each minute: one each second on average, for one agent
     ),
     # The read tools, and the probes between two pods. A probe sends test packets and changes no state.
     "diagnose": Profile(
@@ -150,5 +153,6 @@ PROFILES: dict[str, Profile] = {
             ci_log_bytes=200_000_000,
             text_arg_chars=200,
         ),
+        rate_limit=60,  # calls of each tool in each minute: one each second on average, for one agent
     ),
 }
