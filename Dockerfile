@@ -10,7 +10,7 @@
 #
 # SSH refuses a node that is not in the known_hosts file.
 # The agent must have no access to the container, to its files, or to Docker.
-# See the README.
+# See docs/running.md.
 FROM python:3.12-slim
 
 ARG UID=10001
