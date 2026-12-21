@@ -1,6 +1,6 @@
 """The rules of the probe tools. A probe sends test packets: only the profile diagnose has it.
 
-- No method of ReadTools sends a probe: the profile read has no probe.
+- No method of ReadTools sends a probe or a DNS query: the profile read has no probe.
 - Each run() in probe.py is the run() of a probe: x.probe(...).run. No other command runs there."""
 
 import ast
@@ -17,10 +17,10 @@ SRC = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp"
 
 
 def probe_uses(source: str) -> list[int]:
-    """The line of each use of a probe: an attribute probe or Target, or the name net or ProbeTools."""
+    """The line of each use of a probe: an attribute probe, dns or Target, or the name net or ProbeTools."""
     found = []
     for n in ast.walk(ast.parse(source)):
-        if isinstance(n, ast.Attribute) and n.attr in ("probe", "Target"):
+        if isinstance(n, ast.Attribute) and n.attr in ("probe", "dns", "Target"):
             found.append(n.lineno)
         elif isinstance(n, ast.Name) and n.id in ("net", "ProbeTools"):
             found.append(n.lineno)
@@ -59,6 +59,7 @@ class NoProbeTest(unittest.TestCase):
 
     def test_the_checks_find_a_probe_and_a_run(self) -> None:
         self.assertEqual(probe_uses("def f(n):\n    return n.netns.probe('x')\n"), [2])
+        self.assertEqual(probe_uses("def f(n):\n    return n.netns.dns('x')\n"), [2])
         self.assertEqual(runs_that_are_not_probes("a.probe(b).run()\nnode.run(['id'])\n"), [2])
 
 

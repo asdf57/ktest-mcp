@@ -9,7 +9,8 @@ It gives an agent tools for a Kubernetes site:
 
 The server only reads.
 It has no tool that changes the site.
-The profile `diagnose` also sends test packets between two pods. A probe changes no state.
+The profile `diagnose` also sends test packets between two pods, and DNS queries from a pod.
+A probe changes no state.
 
 ktest-mcp uses [ktest-api](https://github.com/asdf57/ktest-api), as [ktest](https://github.com/asdf57/ktest) does.
 It uses only the public API of ktest-api.
@@ -117,7 +118,7 @@ Thus a long value cannot push the other arguments out of the line.
 
 At start, the server writes the profile and the count of its tools to stderr.
 For example: `profile read: 48 tools (47 read, 1 page)` (without a Concourse),
-or `profile diagnose: 52 tools (49 read, 2 probe, 1 page)`.
+or `profile diagnose: 53 tools (49 read, 3 probe, 1 page)`.
 
 ## Profiles
 
@@ -142,7 +143,8 @@ A profile has these settings:
 There are two profiles:
 
 - `read`: the read tools. They change nothing.
-- `diagnose`: the read tools and the probe tools. A probe sends test packets between two pods. It changes no state.
+- `diagnose`: the read tools and the probe tools. A probe sends test packets between two pods, or one DNS query
+  from a pod. It changes no state.
 
 The two profiles have the same limits and the same bounds.
 
@@ -436,7 +438,7 @@ Then ask questions in plain words. Examples:
 - "Does flannel.1 on beelink have an FDB entry for each other node? Compare it with the neighbor table."
 - "Which NICs, drivers and firmware do the nodes have? Is NTP in sync on each node?"
 - With the profile `diagnose`: "Can the pod a reach the pod b? Which interface does the traffic leave and enter?
-  Is the path MTU 1450?"
+  Is the path MTU 1450? Does DNS work from the pod a?"
 
 ## Run the server in a container
 
@@ -611,6 +613,24 @@ A probe has fixed settings:
   interface, for about 4 s.
 - The commands run in the network namespace of each pod with nsenter, under sudo: ip, ping and tcpdump of the node.
 
+### DNS from a pod (profile `diagnose`)
+
+- `pod_dns`: one DNS query from a pod, with dig of its node. It answers "Does DNS work from this pod?".
+- The answer has `pod`, `node`, `name`, `type`, `server`, `rcode`, `answers` and `time_ms`.
+- `rcode` is the status of the reply, for example `NOERROR` or `NXDOMAIN`.
+  It is `timeout` if no server replies. NXDOMAIN and a timeout are answers, not errors.
+
+The query has fixed settings:
+
+- The pod comes from the Kubernetes API (namespace and name).
+- `type` is `A`, `AAAA`, `SRV` or `PTR`. ktest-api checks the name before the query.
+- `server` is an IP address. `null` asks the first DNS server that kubelet gives the pod.
+- dig waits 2 s for a reply and sends the query at most two times. The agent cannot change these values.
+- The command is `dig +yaml +time=2 +tries=2 -t <type> @<server> <name>`.
+  It runs in the network namespace of the pod with nsenter, under sudo.
+- The node needs dig: the Debian package `bind9-dnsutils`. Without dig, the tool gives an error that tells this.
+- The server takes the lock of the node of the pod, as for a probe.
+
 ### Raw data
 
 The answer of a tool has the fields that ktest-api reads, not the raw data.
@@ -690,7 +710,7 @@ A test calls each tool through the server and checks this contract.
 | `k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods` | `{truncated, items}` |
 | `k8s_workloads` | `{truncated, items: [{kind, namespace, name, desired, ready, updated, available, rolled_out, node_selector}]}` |
 | `node_link`, `k8s_get` | the object, or `null` |
-| `node_resources`, `node_facts`, `pod_probe`, `pod_path` | the object |
+| `node_resources`, `node_facts`, `pod_probe`, `pod_path`, `pod_dns` | the object |
 | `node_kernel_cmdline` | `{params, params_all}`; a flag has the value `null` |
 | `result_page` | one page of another answer |
 
@@ -886,7 +906,7 @@ See [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.m
 - A second call for the same node waits until the first call ends.
 - A name and an address of one node share one lock.
 - A name that is not a node of the site gets no lock. The tool refuses it.
-- A probe takes the locks of the nodes of its two pods.
+- A probe takes the locks of the nodes of its pods (two pods; one pod for `pod_dns`).
   It finds the pods in the Kubernetes API first.
   Then it takes the locks sorted by node name. Thus two probes cannot wait for each other in a circle.
 

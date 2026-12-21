@@ -1619,7 +1619,7 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
 - One systemd unit: node_unit. The kernel: node_conntrack (a full table drops packets), node_modules,
   node_sysctls (the values of sysctls; node_file also reads one).
 - Probes (only in the profile diagnose): pod_probe (reachability, loss, round trip, MTU) and pod_path (the
-  interface out and the interfaces where the packets arrive) between two pods.
+  interface out and the interfaces where the packets arrive) between two pods. pod_dns: one DNS query from a pod.
 - Objects: k8s_pods, k8s_get, k8s_list (a fixed list of kinds, no Secrets; env values and ConfigMap data are
   removed). Files and sysctls: node_file (in the paths of the profile).
 - CI: ci_builds gives the builds of a Concourse job, ci_build_log the log of a build, if the server has a Concourse.

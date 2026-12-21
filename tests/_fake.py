@@ -10,7 +10,10 @@ It answers some reads:
 - two /proc files, the clock (date and /proc/uptime), `ip -j -d addr show` (eth0), and openssl (no
   certificate).
 - the commands of node.facts() (timesyncd does not run), and the commands of a probe from the pod env/p:
-  its sandbox (crictl pods, inspectp), ip route get and ping. nsenter runs the command after "--".
+  its sandbox (crictl pods, inspectp with the DNS server 10.96.0.10), ip route get and ping. nsenter runs the
+  command after "--".
+- dig +yaml: a name that starts with "nothere." gives NXDOMAIN, the server 10.96.0.99 gives no reply (exit
+  code 9), and another name gives NOERROR with the address 10.96.0.1.
 - `grep -H ^ -- <files>`: the files of connection tracking and the sysctl ip_forward; another file is missing.
 - `cat /proc/modules`, `crictl images`, and `systemctl show` of one unit (the unit nosuch is not found).
 - `cat /proc/cmdline`, and the apt history: `find /var/log/apt ...` and `zcat -f -- <files>` (two events).
@@ -190,6 +193,13 @@ NFT = [
     {"rule": {"family": "ip", "table": "filter", "chain": "INPUT", "handle": 3,
               "expr": [{"counter": {"packets": 7, "bytes": 420}}, {"jump": {"target": "KUBE-FIREWALL"}}]}},
 ]
+DIG = (
+    "- type: MESSAGE\\n  message:\\n    type: RECURSIVE_RESPONSE\\n"
+    "    query_time: !!timestamp 2026-12-21T04:32:25.459Z\\n    response_time: !!timestamp 2026-12-21T04:32:25.460Z\\n"
+    "    response_address: \\"%s\\"\\n    response_message_data:\\n      status: %s\\n"
+    "      QUESTION_SECTION:\\n        - '%s. IN %s'\\n%s"
+)
+DIG_A = "      ANSWER_SECTION:\\n        - '%s. 30 IN A 10.96.0.1'\\n"
 PING = "3 packets transmitted, 3 received, 0% packet loss\\nrtt min/avg/max/mdev = 0.1/0.2/0.3/0.1 ms\\n"
 PROC = {
     "/proc/sys/net/netfilter/nf_conntrack_count": "5",
@@ -261,7 +271,14 @@ elif words == ["timeout", "-k", "1", "5", "timedatectl", "timesync-status"]:
 elif words == ["crictl", "pods", "-o", "json"]:
     print(json.dumps({"items": [SANDBOX]}))
 elif words == ["crictl", "inspectp", "-o", "json", "sb1"]:
-    print(json.dumps({"status": {"id": "sb1", "state": "SANDBOX_READY"}, "info": {"pid": 42}}))
+    print(json.dumps({"status": {"id": "sb1", "state": "SANDBOX_READY"},
+                      "info": {"pid": 42, "config": {"dns_config": {"servers": ["10.96.0.10"]}}}}))
+elif words[:1] == ["dig"] and words[-2] == "@10.96.0.99":
+    print("- type: DIG_ERROR\\n  message: |\\n    no servers could be reached")
+    sys.exit(9)
+elif words[:1] == ["dig"]:
+    status, answer = ("NXDOMAIN", "") if words[-1].startswith("nothere.") else ("NOERROR", DIG_A % words[-1])
+    print(DIG % (words[-2][1:], status, words[-1], words[-3], answer), end="")
 elif words[:4] == ["ip", "-j", "route", "get"]:
     print(json.dumps([{"dst": words[4], "dev": "eth0", "prefsrc": "10.244.0.5"}]))
 elif words[:1] == ["ping"]:

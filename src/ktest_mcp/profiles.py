@@ -18,7 +18,7 @@ No tool reaches node.run() or netns.run(): ktest-api cannot judge an arbitrary c
 The profiles:
 - read: the read tools (ReadTools). They change nothing.
 - diagnose: the read tools and the probe tools (ProbeTools). A probe sends test packets between two
-  pods. It changes no state.
+  pods, or one DNS query from a pod. It changes no state.
 
 Each entry of PROFILES gives each field of Profile, of Limits and of Bounds. Profile and Bounds have no defaults.
 """

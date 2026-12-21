@@ -25,7 +25,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from ktest_mcp import profiles
 from ktest_mcp.limits import NodeLocks, RateLimit
 from ktest_mcp.pages import HEADER, PAGE_TOOL, Pager
-from ktest_mcp.probe import ProbeTools, probe_nodes
+from ktest_mcp.probe import PROBE_PODS, ProbeTools, probe_nodes
 from ktest_mcp.profiles import PROFILES, Bounds, Profile
 from ktest_mcp.redact import LAST_APPLIED, REMOVED, api_version, redact
 from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
@@ -94,6 +94,7 @@ BASE_ARGS: dict[str, dict[str, Any]] = {
     "ci_build_log": {"pipeline": "p", "job": "j", "build_number": 1},
     "pod_probe": POD_ARGS,
     "pod_path": POD_ARGS,
+    "pod_dns": {"namespace": "env", "pod": "p", "name": "kubernetes.default.svc.cluster.local"},
     "result_page": {"cursor": "x", "page": 1},
 }
 
@@ -364,7 +365,8 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(set(PROFILES), {"read", "diagnose"})
         self.assertEqual(READ.tools, (ReadTools,))
         self.assertEqual(DIAGNOSE.tools, (ReadTools, ProbeTools))
-        self.assertEqual(PROBE_NAMES, {"pod_probe", "pod_path"})
+        self.assertEqual(PROBE_NAMES, {"pod_probe", "pod_path", "pod_dns"})
+        self.assertEqual(set(PROBE_PODS), PROBE_NAMES)
         self.assertFalse(READ_NAMES & PROBE_NAMES)
 
     def test_the_profile_diagnose_adds_the_probes(self) -> None:
@@ -372,7 +374,7 @@ class ProfileTest(unittest.TestCase):
             tools = listed(build("diagnose", DIAGNOSE, no_nodes(), ci=mock.Mock()))
         self.assertEqual(set(tools), READ_NAMES | PROBE_NAMES | {PAGE_TOOL})
         total = len(READ_NAMES) + len(PROBE_NAMES) + 1
-        self.assertIn(f"profile diagnose: {total} tools ({len(READ_NAMES)} read, 2 probe, 1 page)", logs.output[-1])
+        self.assertIn(f"profile diagnose: {total} tools ({len(READ_NAMES)} read, 3 probe, 1 page)", logs.output[-1])
         self.assertEqual(DIAGNOSE.limits, READ.limits)  # the same limits: read_only, no Secret
 
     def test_the_profile_read_offers_only_the_read_tools(self) -> None:
@@ -945,15 +947,18 @@ class ProbeLockTest(unittest.TestCase):
         nodes["w1"].name, nodes["w2"].name = "w1", "w2"
         api.node.side_effect = nodes.get
         args = {"from_namespace": "ns", "from_pod": "a", "to_namespace": "ns", "to_pod": "b"}
-        self.assertEqual(probe_nodes(api, args), ["w1", "w2"])
+        self.assertEqual(probe_nodes(api, "pod_path", args), ["w1", "w2"])
         with self.assertLogs("ktest_mcp"):
             server = build("diagnose", DIAGNOSE, api)
         assert isinstance(server, AuditedServer)
         self.assertEqual(asyncio.run(server.lock_names("pod_path", args)), ["w1", "w2"])
-        self.assertEqual(probe_nodes(api, dict(args, to_pod="a")), ["w2"])
-        self.assertEqual(probe_nodes(api, dict(args, to_pod=3)), [])
+        self.assertEqual(probe_nodes(api, "pod_probe", dict(args, to_pod="a")), ["w2"])
+        self.assertEqual(probe_nodes(api, "pod_probe", dict(args, to_pod=3)), [])
+        dns = {"namespace": "ns", "pod": "a", "name": "kubernetes.default"}
+        self.assertEqual(asyncio.run(server.lock_names("pod_dns", dns)), ["w2"])
+        self.assertEqual(probe_nodes(api, "pod_dns", dict(dns, pod=None)), [])
         with self.assertRaisesRegex(ToolError, "no pod ns/c"):
-            probe_nodes(api, dict(args, to_pod="c"))
+            probe_nodes(api, "pod_probe", dict(args, to_pod="c"))
 
 
 class LimitTest(unittest.TestCase):
@@ -1566,6 +1571,29 @@ class ProbeToolTest(SiteTestCase):
         self.assertIn("-s 96", tcpdump[0][2])  # only the headers
         self.assertEqual(tcpdump[0][3:], ["sh", "4", "3", "icmp[icmptype] = icmp-echo and dst host 10.244.0.5"])
         self.assertIn(self.PING + ["10.244.0.5"], commands)
+
+    def test_pod_dns_asks_the_dns_server_of_the_pod(self) -> None:
+        found = ProbeTools(self.t).pod_dns("env", "p", "kubernetes.default.svc.cluster.local")
+        self.assertEqual((found["pod"], found["node"], found["server"]), ("env/p", "w1", "10.96.0.10"))
+        self.assertEqual((found["rcode"], found["answers"], found["time_ms"]), ("NOERROR", ["10.96.0.1"], 1.0))
+        dig = ["dig", "+yaml", "+time=2", "+tries=2", "-t", "A", "@10.96.0.10", "kubernetes.default.svc.cluster.local"]
+        self.assertEqual(self.in_pod(), [dig])
+
+    def test_pod_dns_gives_nxdomain_and_timeout_as_results(self) -> None:
+        tools = ProbeTools(self.t)
+        self.assertEqual(tools.pod_dns("env", "p", "nothere.default.svc.cluster.local")["rcode"], "NXDOMAIN")
+        found = tools.pod_dns("env", "p", "kubernetes.default", "SRV", server="10.96.0.99")
+        self.assertEqual((found["server"], found["rcode"], found["time_ms"]), ("10.96.0.99", "timeout", None))
+        self.assertEqual(self.in_pod()[-1][-4:], ["-t", "SRV", "@10.96.0.99", "kubernetes.default"])
+
+    def test_pod_dns_refusals(self) -> None:
+        tools = ProbeTools(self.t)
+        for args in (("a;b", "A", None), ("x", "MX", None), ("x", "A", "10.96.0.300"), ("x", "A", "-p 54")):
+            with self.assertRaises(ToolError):
+                tools.pod_dns("env", "p", *args)  # ty: ignore[invalid-argument-type]  # a wrong type
+        with self.assertRaisesRegex(ToolError, "no pod env/nosuch"):
+            tools.pod_dns("env", "nosuch", "x")
+        self.assertEqual(self.in_pod(), [])
 
     def test_refusals(self) -> None:
         tools = ProbeTools(self.t)

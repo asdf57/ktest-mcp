@@ -17,7 +17,7 @@ Profile:
 - The server offers the tools of one profile (profiles.py).
 - The Limits of the profile go to the Platform of ktest-api. ktest-api enforces them.
 - In the profiles "read" (the default) and "diagnose", Limits.read_only refuses each write action of ktest-api.
-- The profile "diagnose" also has the probes between two pods (ProbeTools).
+- The profile "diagnose" also has the probes between two pods and the DNS query from a pod (ProbeTools).
 
 The server is the limit. Give the agent only these tools: no shell, no file tools, no web.
 
@@ -80,7 +80,7 @@ class AuditedServer(MCPServer):
     - A node tool (node_*) runs alone on its node. The calls for one node wait for each other.
     - The lock is the lock of the node that the Platform finds. A name and an address of one node share one lock.
     - A name that is not a node gets no lock. The tool refuses it.
-    - A probe takes the locks of the nodes of its two pods, sorted by name, after it finds the pods in the
+    - A probe takes the locks of the nodes of its pods, sorted by name, after it finds the pods in the
       Kubernetes API. Thus two probes cannot wait for each other in a circle.
     - Each reply is one JSON text block (Pager.reply). A large answer goes in pages."""
 
@@ -104,13 +104,13 @@ class AuditedServer(MCPServer):
         """Get the nodes whose locks a call takes, in the order to take them.
 
         Returns:
-            A probe: the nodes of its two pods, sorted. A node tool: its node. Else, or for a name that is not
+            A probe: the nodes of its pods, sorted. A node tool: its node. Else, or for a name that is not
             a node: [].
 
         Raises:
             ToolError: a probe cannot find a pod (probe_nodes)."""
         if name in PROBE_TOOLS:
-            return await anyio.to_thread.run_sync(probe_nodes, self.api, arguments)
+            return await anyio.to_thread.run_sync(probe_nodes, self.api, name, arguments)
         node = arguments.get("node")
         found = self.api.node(node) if name.startswith("node_") and isinstance(node, str) else None
         return [found.name] if found is not None else []
@@ -319,7 +319,7 @@ def main() -> None:
         choices=list(PROFILES),
         default="read",
         help="the tools and the limits of the server (default: read). read: only reads; Limits.read_only "
-        "refuses each write action. diagnose: the read tools and probes between two pods",
+        "refuses each write action. diagnose: the read tools, probes between two pods and DNS from a pod",
     )
     parser.add_argument(
         "--http",
