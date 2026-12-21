@@ -36,7 +36,11 @@ from .tools import ReadTools
 @dataclasses.dataclass(frozen=True)
 class Bounds:
     """The most data of one tool call. A tool gives the value to ktest-api as the size parameter of the call.
-    An argument of the agent can ask for less, never for more: bound() in tools.py."""
+    An argument of the agent can ask for less, never for more: bound() in tools.py. The server applies
+    page_bytes, object_bytes and cache_bytes to each answer (pages.py).
+
+    The other constants (AUDIT_VALUE in server.py, MTU_MIN and MTU_MAX in probe.py) are not sizes of an
+    answer, so they are not in Bounds."""
 
     list_items: int  # k8s_list, k8s_pods, k8s_nodes, k8s_events: the first objects (limit)
     file_bytes: int  # node_file, and the files of node_resources: the bytes (max_bytes)
@@ -45,6 +49,9 @@ class Bounds:
     log_bytes: int  # k8s_logs, node_container_logs: the bytes (max_bytes)
     ci_log_bytes: int  # ci_build_log: the bytes of a build log that the tool reads (max_bytes)
     text_arg_chars: int  # each free-text argument (node_journal text, node_processes name): the most characters
+    page_bytes: int  # each reply: a larger answer goes in pages (pages.py)
+    object_bytes: int  # one item of a list, or one object without items or text (k8s_get): larger is an error
+    cache_bytes: int  # the snapshots of the paged answers in the process; one answer: larger is an error
 
 
 @dataclasses.dataclass(frozen=True)
@@ -131,6 +138,9 @@ PROFILES: dict[str, Profile] = {
             log_bytes=1 << 20,
             ci_log_bytes=200_000_000,
             text_arg_chars=200,
+            page_bytes=20_000,
+            object_bytes=60_000,
+            cache_bytes=33_554_432,
         ),
         rate_limit=60,  # calls of each tool in each minute: one each second on average, for one agent
     ),
@@ -152,6 +162,9 @@ PROFILES: dict[str, Profile] = {
             log_bytes=1 << 20,
             ci_log_bytes=200_000_000,
             text_arg_chars=200,
+            page_bytes=20_000,
+            object_bytes=60_000,
+            cache_bytes=33_554_432,
         ),
         rate_limit=60,  # calls of each tool in each minute: one each second on average, for one agent
     ),

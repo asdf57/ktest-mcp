@@ -201,6 +201,7 @@ class ReadTools:
         since the boot. tail: the node sends only the newest `tail` entries that match. Bound: the
         journal_entries of the profile; a larger value or no value gives it. Older entries are expected:
         use since/until for an earlier time.
+        Filters: units, text, boot, since, until, priority, kernel, tail.
 
         Returns:
             tail: the tail that the tool applied. items: the entries that the node sent, oldest first. They
@@ -251,6 +252,7 @@ class ReadTools:
         """The processes on a node whose command name contains name (literal; empty: all). Each has
         its state as the STAT column of ps (R, S, D, Z, ...), its age in seconds and its command line. The
         command line is not redacted: it can hold a secret that a program got as an argument.
+        Filters: name.
 
         Returns:
             items: the processes. They are empty if no process matches.
@@ -266,6 +268,7 @@ class ReadTools:
     def node_packages(self, node: str, pattern: str = "*") -> dict[str, Any]:
         """The dpkg packages on a node whose names match pattern: a package name with the glob
         characters *, ? and [...], for example "kube*".
+        Filters: pattern.
 
         Returns:
             items: the packages. They are empty if none matches.
@@ -281,6 +284,7 @@ class ReadTools:
         null all boots. For other messages, or the messages around one, use node_journal with kernel=true
         and since/until. tail: the node sends only the newest `tail` entries that match. Bound: the
         journal_entries of the profile; a larger value or no value gives it.
+        Filters: boot, tail.
 
         Returns:
             tail: the tail that the tool applied. items: the entries that the node sent, oldest first. They are
@@ -405,6 +409,7 @@ class ReadTools:
         """The containers of the container runtime on a node, also the exited ones, oldest first. The filters:
         state (created, running, exited or unknown), pod (the exact name of the pod) and name (the exact name
         of the container in its pod). It works also when the API server is down.
+        Filters: state, pod, name.
 
         Returns:
             items: the containers. They are empty if none matches.
@@ -457,6 +462,7 @@ class ReadTools:
     def node_neighbors(self, node: str, interface: str | None = None) -> dict[str, Any]:
         """The neighbor table of a node (ARP and NDP): the IP address, the interface, the MAC, the states
         and if the neighbor is a router. interface: only the entries of that interface.
+        Filters: interface.
 
         Returns:
             items: the entries. They are empty if none matches.
@@ -542,6 +548,7 @@ class ReadTools:
         The last `tail` lines. Bound: the log_lines of the profile; a larger value or no value gives it.
         crictl sends at most the log_bytes of the profile, from the start of these lines; these bytes
         include the time of each line.
+        Filters: tail.
 
         Returns:
             tail: the tail that the tool applied; truncated: true if log_bytes cut the log (the newest lines
@@ -593,6 +600,7 @@ class ReadTools:
         """The Kubernetes objects of a kind in the list (no Secret), in one namespace or in all namespaces:
         the first `limit` (the API sends only these). The values are removed as in k8s_get. Bound: the
         list_items of the profile; a larger value or no value gives it.
+        Filters: namespace, label_selector, field_selector, limit.
 
         Returns:
             truncated (true if the limit cut the list: the API has more) and the items.
@@ -620,6 +628,7 @@ class ReadTools:
         """The log of a container of a pod: the last `tail` lines. Bound: the log_lines of the profile; a
         larger value or no value gives it. The API sends at most the log_bytes of the profile, from the start
         of these lines. previous=true gives the log of the container before its last restart.
+        Filters: tail.
 
         Returns:
             tail: the tail that the tool applied; truncated: true if log_bytes cut the log (the newest lines
@@ -654,6 +663,7 @@ class ReadTools:
         first `limit` events, in its own order, not the oldest. The tool sorts them, oldest first. Bound: the
         list_items of the profile; a larger value or no value gives it. include_raw=true adds raw to each
         item: the API object, with the values removed as in k8s_get.
+        Filters: namespace, object_name, warnings_only, limit.
 
         Returns:
             truncated (true if the limit cut the list: the API has more) and the items.
@@ -677,6 +687,7 @@ class ReadTools:
         the taints, if they are cordoned, the allocatable resources and the versions. The API sends only
         the first `limit` nodes. Bound: the list_items of the profile; a larger value or no value gives it.
         include_raw=true adds raw to each item: the API object, with the values removed as in k8s_get.
+        Filters: limit.
 
         Returns:
             truncated (true if the limit cut the list: the API has more) and one item for
@@ -700,6 +711,7 @@ class ReadTools:
         """The pods, with the state as the STATUS column of kubectl, ready, restarts and the node. The API
         sends only the first `limit` pods. Bound: the list_items of the profile; a larger value or no value
         gives it. include_raw=true adds raw to each item: the API object, with the values removed as in k8s_get.
+        Filters: namespace, selector, node, limit.
 
         Returns:
             truncated (true if the limit cut the list: the API has more) and the items.
@@ -734,6 +746,7 @@ class ReadTools:
           profile, from the start of the selected lines.
         - truncated is true if ci_log_bytes stopped the read before the end of the log, or if log_bytes cut the
           selected lines. Then the lines are not the end of the build.
+        Filters: tail, start, match.
 
         Returns:
             null if the build does not exist. Else tail: the tail that the tool applied; truncated; and text:
@@ -875,7 +888,14 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
   interface out and the interfaces where the packets arrive) between two pods.
 - Objects: k8s_pods, k8s_get, k8s_list (a fixed list of kinds, no Secrets; env values and ConfigMap data are
   removed). Files and sysctls: node_file (in the paths of the profile).
-- CI: ci_build_log gives the log of a Concourse build, if the server has a Concourse."""
+- CI: ci_build_log gives the log of a Concourse build, if the server has a Concourse.
+Answers:
+- An answer is null ("not there"), a small object, or an object with items (a list) or text (a str).
+- A large answer comes in pages. A page has count, page, pages, cursor, truncated, hint and fetched_at,
+  and one slice of items or text. Read hint first: narrow the filters, or call result_page(cursor, page).
+- The logs, the journal, the kernel problems and the events start on the last page: the newest data.
+- truncated: true tells that the source has more data than the answer. The hint tells what to do.
+- A cursor lives in this server process until newer answers push it out. Then call the tool again."""
 
 
 def tool_names(cls: type) -> list[str]:

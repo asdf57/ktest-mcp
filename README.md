@@ -106,14 +106,18 @@ The line has:
 - the count of unknown arguments,
 - the profile,
 - `ok` or `error`,
-- the size of the answer.
+- the size of the reply.
+
+A page also has `page=I/N`, the first 6 characters of its cursor, and the tool that gave the answer.
+For example: `... ok size=19873 page=7/7 cursor=Xc81Qe origin=node_journal`.
+The log line shows only the first 6 characters of the `cursor` argument of `result_page`.
 
 The server refuses an argument that the tool does not have, before the call.
 Thus a long value cannot push the other arguments out of the line.
 
 At start, the server writes the profile and the count of its tools to stderr.
-For example: `profile read: 28 tools (28 read)` (without a Concourse),
-or `profile diagnose: 30 tools (28 read, 2 probe)`.
+For example: `profile read: 31 tools (30 read, 1 page)` (without a Concourse),
+or `profile diagnose: 34 tools (31 read, 2 probe, 1 page)`.
 
 ## Profiles
 
@@ -157,6 +161,9 @@ The two profiles have the same limits and the same bounds.
 | `bounds.log_bytes` | 1 MiB | 1 MiB |
 | `bounds.ci_log_bytes` | 200 MB (200000000) | 200 MB (200000000) |
 | `bounds.text_arg_chars` | 200 | 200 |
+| `bounds.page_bytes` | 20000 | 20000 |
+| `bounds.object_bytes` | 60000 | 60000 |
+| `bounds.cache_bytes` | 32 MiB (33554432) | 32 MiB (33554432) |
 | `rate_limit` | 60 | 60 |
 
 With `read_only`, each write action of ktest-api raises `Refused` before anything goes out.
@@ -296,7 +303,7 @@ A longer value is an error.
 Each tool takes at most `rate_limit` calls in each minute (a sliding window of 60 seconds).
 
 - The profiles `read` and `diagnose` have 60: one call each second on average, for one agent.
-- Each tool has its own count.
+- Each tool has its own count. `result_page` is a tool, so it also has its own count.
 - There is no command line option for it.
   To change it, give `rate_limit` a number (or `None`: no limit) in `profiles.py`.
 
@@ -568,6 +575,108 @@ The tool is available only if the server starts with `--concourse-url`.
 The server reads the password from `$CONCOURSE_PASSWORD`.
 Thus the agent and the process list do not see the password.
 
+## Answers and pages
+
+### The result contract
+
+The answer of each tool has one of three forms:
+
+- `null`: "not there". For example: a file, a chain, a build, a pod log that does not exist.
+- A small object. For example: `node_facts`, `node_resources`, `k8s_get`, `pod_probe`.
+- An object with exactly one of `items` (a list) or `text` (a string).
+
+Beside `items` or `text`, an object can have context fields:
+
+- A context field is a string, a number, a bool or `null`. It is never a list or an object.
+- Each page repeats the context fields.
+- A context field never has the name of a header field.
+  The one exception is `truncated`: the tool gives it, and a page has it in the header.
+
+A filter that matches nothing gives `{"items": []}`, not `null`.
+
+A test calls each tool through the server and checks this contract.
+
+### The answer of each tool
+
+| Tool | Answer |
+|------|--------|
+| `nodes`, `node_processes`, `node_packages`, `node_journal_boots`, `node_filesystems`, `node_certificates` | `{items}` |
+| `node_containers`, `node_interfaces`, `node_neighbors`, `node_sockets`, `node_routes`, `node_route_rules` | `{items}` |
+| `node_devices`, `node_units` | `{items}` |
+| `node_journal`, `node_kernel_problems` | `{tail, items}` |
+| `node_iptables_chains` | `{table, items: [{chain, rule_count}]}` |
+| `node_iptables` | `{table, chain, items: rules}`, or `null` if the table has no such chain |
+| `node_fdb` | `{items}`, or `null` if the node has no such interface |
+| `node_file` | `{truncated, text}`, or `null` if the file does not exist |
+| `node_container_logs`, `k8s_logs` | `{tail, truncated, text}`, or `null` if the container or the pod does not exist |
+| `ci_build_log` | `{tail, truncated, text}`, or `null` if the build does not exist |
+| `k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods` | `{truncated, items}` |
+| `node_link`, `k8s_get` | the object, or `null` |
+| `node_resources`, `node_facts`, `pod_probe`, `pod_path` | the object |
+| `result_page` | one page of another answer |
+
+`tail` is the tail that the tool applied: the argument, or the bound of the profile.
+
+### Pages
+
+Each reply is one JSON text block. It has no second copy as structured content.
+
+- An answer of at most `page_bytes` (20000 UTF-8 bytes) goes as it is, with no header.
+- A larger answer goes in pages.
+  The server keeps a snapshot of the answer and sends one page.
+- `result_page(cursor, page)` gives any other page of the snapshot, in any order.
+
+A page has the header, then the context fields, then one slice of `items` or `text`:
+
+| Header field | Meaning |
+|--------------|---------|
+| `count` | the items of the whole answer, or the lines of its text |
+| `page` | the number of this page, from 1 |
+| `pages` | the count of pages |
+| `cursor` | the snapshot, for `result_page` |
+| `truncated` | `true` if the source has more data than the answer |
+| `hint` | what to do next |
+| `fetched_at` | the time of the snapshot (Unix seconds) |
+
+The server cuts only `items` or `text`:
+
+- A page holds at least one item.
+- A text page ends at a line end. A line that is longer than a page is cut at a character.
+- An item, or an answer without `items` or `text` (for example `k8s_get`), of more than `object_bytes` is an error.
+  The error names the filters of the tool. For `k8s_get`: "the object is larger than the bound".
+- An answer of more than `cache_bytes` is an error. The error names the filters of the tool.
+
+### The newest data first
+
+These tools start on the last page: `k8s_logs`, `node_container_logs`, `node_journal`,
+`node_kernel_problems`, `k8s_events`, `ci_build_log`.
+
+- Their newest data is at the end of the answer.
+- The pages fill from the newest end. Thus only page 1 can be partly full.
+- The other tools start on page 1.
+
+### Hints
+
+The hint has one or more parts:
+
+- Most tools: "Narrow with <the filters of the tool> first; or call result_page(cursor, page)".
+- `k8s_events`: "Narrow with namespace or object_name".
+- `truncated` (from `limit` or `max_bytes`): "truncated: the source has more; narrow the filters".
+- `k8s_logs`, `node_container_logs` with `truncated`: "the newest lines are missing: give a smaller tail".
+- `ci_build_log` with `truncated`: "the log is longer than the bound; these lines are not the end of the build".
+- A tool with `tail`, when the answer has `tail` entries or lines:
+  "the newest N entries; older data can exist: use until= or a larger tail" (`until=` only for `node_journal`).
+
+The docstring of each tool with filters names them in a line "Filters: ...".
+
+### The cursor
+
+- A cursor is random. It lives only in the server process.
+- The cache holds at most `cache_bytes` of pages. A new snapshot pushes out the oldest snapshots.
+- An unknown cursor (pushed out, or from another process) gives the error "call the tool again".
+  This is the one "not there" that is an error, not `null`.
+- A page number out of the range gives an error.
+
 ## How the tools are hardened
 
 The server connects with the access that you give it. This can be root.
@@ -761,6 +870,7 @@ The layout of `src/ktest_mcp/`:
 - `server.py`: the command line, the server with its audit line, and `main`.
 - `profiles.py`: the profiles (`Profile`, `PROFILES`) and the allowed file paths.
 - `tools.py`: the read tools (`ReadTools`) and the instructions for the agent.
+- `pages.py`: the pages of a large answer (`Pager`) and the tool `result_page`.
 - `probe.py`: the probe tools (`ProbeTools`) of the profile `diagnose`.
 - `redact.py`: the kinds of `k8s_get` and `k8s_list`, and the removal of secret values.
 - `limits.py`: the limits that ktest-mcp enforces itself: the rate limit and the lock of each node.

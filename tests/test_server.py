@@ -24,6 +24,7 @@ from ktest_mcp import profiles
 from ktest_mcp.profiles import PROFILES, Bounds, Profile
 from ktest_mcp.redact import REMOVED, api_version, redact
 from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
+from ktest_mcp.pages import HEADER, PAGE_TOOL
 from ktest_mcp.probe import ProbeTools
 from ktest_mcp.tools import ReadTools, ask, event_row, node_row, plain, tool_names
 
@@ -71,6 +72,7 @@ BASE_ARGS: dict[str, dict[str, Any]] = {
     "ci_build_log": {"pipeline": "p", "job": "j", "build_number": 1},
     "pod_probe": POD_ARGS,
     "pod_path": POD_ARGS,
+    "result_page": {"cursor": "x", "page": 1},
 }
 
 SUDO = ["sudo", "-n", "--"]
@@ -248,11 +250,6 @@ def answer(server: MCPServer, name: str, args: dict[str, Any]) -> Any:
     return json.loads(result.content[0].text) if result.content else None
 
 
-# The names of the page header. A context field must not use one; truncated is the one field that a tool
-# gives itself (a bool), and the header carries it.
-HEADER_NAMES = ("count", "page", "pages", "cursor", "truncated", "hint", "fetched_at")
-
-
 def contract_errors(value: Any) -> list[str]:
     """The breaks of the result contract: null, a small object, or an object with exactly one of items (a
     list) or text (a str), beside scalar context fields that do not use a header name."""
@@ -274,7 +271,7 @@ def contract_errors(value: Any) -> list[str]:
             continue
         if field is not None and not isinstance(field, (str, int, bool)):
             errors.append(f"{key}: not a scalar")
-        if key in HEADER_NAMES and not (key == "truncated" and isinstance(field, bool)):
+        if key in HEADER and not (key == "truncated" and isinstance(field, bool)):
             errors.append(f"{key}: a header name")
     return errors
 
@@ -297,7 +294,7 @@ def discovery(path: str) -> bool:
 
 class ProfileTest(unittest.TestCase):
     def test_the_tools(self) -> None:
-        self.assertEqual(set(BASE_ARGS), READ_NAMES | PROBE_NAMES)
+        self.assertEqual(set(BASE_ARGS), READ_NAMES | PROBE_NAMES | {PAGE_TOOL})
         self.assertEqual(set(PROFILES), {"read", "diagnose"})
         self.assertEqual(READ.tools, (ReadTools,))
         self.assertEqual(DIAGNOSE.tools, (ReadTools, ProbeTools))
@@ -307,22 +304,22 @@ class ProfileTest(unittest.TestCase):
     def test_the_profile_diagnose_adds_the_probes(self) -> None:
         with self.assertLogs("ktest_mcp") as logs:
             tools = listed(build("diagnose", DIAGNOSE, no_nodes(), ci=mock.Mock()))
-        self.assertEqual(set(tools), READ_NAMES | PROBE_NAMES)
-        total = len(READ_NAMES) + len(PROBE_NAMES)
-        self.assertIn(f"profile diagnose: {total} tools ({len(READ_NAMES)} read, 2 probe)", logs.output[-1])
+        self.assertEqual(set(tools), READ_NAMES | PROBE_NAMES | {PAGE_TOOL})
+        total = len(READ_NAMES) + len(PROBE_NAMES) + 1
+        self.assertIn(f"profile diagnose: {total} tools ({len(READ_NAMES)} read, 2 probe, 1 page)", logs.output[-1])
         self.assertEqual(DIAGNOSE.limits, READ.limits)  # the same limits: read_only, no Secret
 
     def test_the_profile_read_offers_only_the_read_tools(self) -> None:
         with self.assertLogs("ktest_mcp") as logs:
             tools = listed(build("read", PROFILES["read"], no_nodes(), ci=mock.Mock()))
-        self.assertEqual(set(tools), READ_NAMES)
+        self.assertEqual(set(tools), READ_NAMES | {PAGE_TOOL})
         self.assertTrue(all(t.annotations and t.annotations.read_only_hint is True for t in tools.values()))
-        self.assertIn(f"profile read: {len(READ_NAMES)} tools ({len(READ_NAMES)} read)", logs.output[-1])
+        self.assertIn(f"profile read: {len(READ_NAMES) + 1} tools ({len(READ_NAMES)} read, 1 page)", logs.output[-1])
 
     def test_no_ci_tool_without_a_concourse(self) -> None:
         with self.assertLogs("ktest_mcp"):
             tools = listed(build("read", PROFILES["read"], no_nodes()))
-        self.assertEqual(set(tools), READ_NAMES - {"ci_build_log"})
+        self.assertEqual(set(tools), READ_NAMES - {"ci_build_log"} | {PAGE_TOOL})
 
     def test_the_limits_of_the_profile_read(self) -> None:
         limits = READ.limits
@@ -338,6 +335,9 @@ class ProfileTest(unittest.TestCase):
             "log_bytes": 1 << 20,
             "ci_log_bytes": 200_000_000,
             "text_arg_chars": 200,
+            "page_bytes": 20_000,
+            "object_bytes": 60_000,
+            "cache_bytes": 33_554_432,
         }
         self.assertEqual(dataclasses.asdict(READ.bounds), expected)
         self.assertEqual(DIAGNOSE.bounds, READ.bounds)

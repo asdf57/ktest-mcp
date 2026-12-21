@@ -26,6 +26,7 @@ the size of the answer.
 """
 
 import argparse
+import contextlib
 import inspect
 import json
 import logging
@@ -36,13 +37,14 @@ from typing import Any, override
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
-from mcp.types import CallToolResult, ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from ktest_api import Platform, concourse
 
 from .http import http_address, http_app, loopback, read_token
 from .limits import NodeLocks, RateLimit
 from .profiles import PROFILES, Profile
+from .pages import PAGE_TOOL, Pager, Reply
 from .probe import ProbeTools
 from .tools import INSTRUCTIONS, ReadTools, tool_names
 
@@ -56,50 +58,68 @@ HINTS: dict[type, ToolAnnotations] = {ReadTools: READ_HINT, ProbeTools: READ_HIN
 
 CATEGORIES: dict[type, str] = {ReadTools: "read", ProbeTools: "probe"}
 
-AUDIT_VALUE = 60  # characters of each argument value in the log line of a call
+# Not a size of an answer (thus not in Bounds): the characters of each argument value in the log line of a call.
+AUDIT_VALUE = 60
+CURSOR_CHARS = 6  # the characters of a cursor in the log line
 
 
 class AuditedServer(MCPServer):
-    """An MCPServer that writes one log line for each call of a tool.
+    """An MCPServer that writes one log line for each call of a tool, and sends each answer through the
+    Pager.
 
-    The line has the tool, the arguments (each value at most AUDIT_VALUE characters, as JSON), the count
-    of unknown arguments, the profile, the outcome and the characters of the answer.
+    The line has the tool, the arguments (each value at most AUDIT_VALUE characters, as JSON; a cursor
+    CURSOR_CHARS characters), the count of unknown arguments, the profile, the outcome and the characters of
+    the answer. A page also has its number, the start of its cursor and the tool that gave the answer.
 
     - It refuses an argument that the tool does not have, before the call.
       Thus a long argument cannot push the other arguments out of the line.
     - With a RateLimit, it refuses a call over the limit.
     - A node tool (node_*) runs alone on its node. The calls for one node wait for each other.
     - The lock is the lock of the node that the Platform finds. A name and an address of one node share one lock.
-    - A name that is not a node gets no lock. The tool refuses it."""
+    - A name that is not a node gets no lock. The tool refuses it.
+    - Each reply is one JSON text block (Pager.reply). A large answer goes in pages."""
 
-    def __init__(self, profile: str, api: Platform, rate_limit: RateLimit | None = None) -> None:
-        """Make the server for the profile and the Platform. It has no tools yet. Raises nothing."""
+    def __init__(self, profile: str, api: Platform, pager: Pager, rate_limit: RateLimit | None = None) -> None:
+        """Make the server for the profile, the Platform and the Pager. It has no tools yet. Raises nothing."""
         super().__init__("ktest-mcp", instructions=INSTRUCTIONS)
         self.profile = profile
         self.api = api
+        self.pager = pager
         self.rate_limit = rate_limit
         self.node_locks = NodeLocks()
         self.params: dict[str, set[str]] = {}  # the parameter names of each tool
 
     def add_tool_of(self, fn: Any, hint: ToolAnnotations) -> None:
-        """Add a tool, and keep the names of its parameters for call_tool. Returns nothing. Raises
-        nothing."""
+        """Add a tool, and keep the names of its parameters for call_tool. The tool has no structured
+        output: the reply is one text block. Returns nothing. Raises nothing."""
         self.params[fn.__name__] = set(inspect.signature(fn).parameters)
-        self.add_tool(fn, annotations=hint)
+        self.add_tool(fn, annotations=hint, structured_output=False)
+
+    async def lock_names(self, name: str, arguments: dict[str, Any]) -> list[str]:
+        """Get the nodes whose locks a call takes, in the order to take them.
+
+        Returns:
+            A node tool: its node. Else, or for a name that is not a node: [].
+
+        Raises:
+            Nothing."""
+        node = arguments.get("node")
+        found = self.api.node(node) if name.startswith("node_") and isinstance(node, str) else None
+        return [found.name] if found is not None else []
 
     @override
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None) -> Any:
-        """Call the tool, as MCPServer does, and log the call.
+        """Call the tool, as MCPServer does, make the reply with the Pager, and log the call.
 
         Returns:
-            The result of MCPServer.call_tool.
+            A CallToolResult with one text block: the JSON of the answer, or of one page of it.
 
         Raises:
-            ToolError: as MCPServer.call_tool; the call has an argument that the tool does not have; or the
-                call is over the rate limit. The log line tells "error" then. An unexpected exception in
-                the tool becomes a ToolError "internal error in <tool>: <type>: <message>"; the log has
-                its traceback."""
-        outcome, size = "error", 0
+            ToolError: as MCPServer.call_tool; the call has an argument that the tool does not have; the
+                call is over the rate limit; or the Pager refuses the answer. The log line tells "error" then.
+                An unexpected exception in the tool becomes a ToolError "internal error in <tool>: <type>:
+                <message>"; the log has its traceback."""
+        outcome, reply = "error", Reply("")
         known = self.params.get(name, set())
         unknown = [k for k in arguments if k not in known]
         try:
@@ -107,29 +127,71 @@ class AuditedServer(MCPServer):
                 raise ToolError(f"{name}: {len(unknown)} arguments that the tool does not have")
             if self.rate_limit is not None:
                 self.rate_limit.count(name, time.monotonic())
-            node = arguments.get("node")
-            found = self.api.node(node) if name.startswith("node_") and isinstance(node, str) else None
-            if found is not None:
-                async with self.node_locks.lock(found.name):
-                    result = await super().call_tool(name, arguments, context)
-            else:
+            async with contextlib.AsyncExitStack() as stack:
+                for node in await self.lock_names(name, arguments):
+                    await stack.enter_async_context(self.node_locks.lock(node))
                 result = await super().call_tool(name, arguments, context)
-            outcome, size = "ok", answer_size(result)
-            return result
+            text = first_text(result)
+            if name == PAGE_TOOL:
+                reply = page_reply(self.pager, arguments, text or "")
+            else:
+                reply = self.pager.reply(name, json.loads(text) if text is not None else None)
+            outcome = "ok"
+            return CallToolResult(content=[TextContent(type="text", text=reply.text)])
         except UnexpectedToolError as e:
             cause = e.__cause__ or e
             log.error("internal error in %s", name, exc_info=cause)
             raise ToolError(f"internal error in {name}: {type(cause).__name__}: {cause}") from cause
         finally:
             args = audit_args(arguments, known)
-            log.info(
-                "call %.60s %s unknown=%d profile=%s %s size=%d", name, args, len(unknown), self.profile, outcome, size
+            page = (
+                f" page={reply.page}/{reply.pages} cursor={reply.cursor[:CURSOR_CHARS]} origin={reply.origin}"
+                if reply.page
+                else ""
             )
+            log.info(
+                "call %.60s %s unknown=%d profile=%s %s size=%d%s",
+                name,
+                args,
+                len(unknown),
+                self.profile,
+                outcome,
+                len(reply.text),
+                page,
+            )
+
+
+def first_text(result: Any) -> str | None:
+    """Get the text of the first content block of a tool result.
+
+    Returns:
+        The text, or None if the result has no text block (a tool that returns null).
+
+    Raises:
+        Nothing."""
+    content = result.content if isinstance(result, CallToolResult) else []
+    return next((c.text for c in content if isinstance(c, TextContent)), None)
+
+
+def page_reply(pager: Pager, arguments: dict[str, Any], text: str) -> Reply:
+    """Make the reply of result_page for the log line: the page, the count of pages, the cursor and the tool
+    of the snapshot.
+
+    Returns:
+        The Reply with the text of the page.
+
+    Raises:
+        Nothing."""
+    cursor = arguments.get("cursor")
+    found = pager.origin(cursor)
+    if found is None or not isinstance(cursor, str):
+        return Reply(text)
+    return Reply(text, int(arguments.get("page") or 0), len(found.pages), cursor, found.tool)
 
 
 def audit_args(arguments: dict[str, Any], known: set[str]) -> str:
     """Write the arguments of a call for the log line: each known argument, each value cut to
-    AUDIT_VALUE characters (a value that is not a str as JSON first).
+    AUDIT_VALUE characters (a value that is not a str as JSON first), a cursor to CURSOR_CHARS characters.
 
     Returns:
         The arguments as a JSON object.
@@ -137,23 +199,11 @@ def audit_args(arguments: dict[str, Any], known: set[str]) -> str:
     Raises:
         Nothing."""
     cut = {
-        k: (v if isinstance(v, str) else json.dumps(v, default=str))[:AUDIT_VALUE]
+        k: (v if isinstance(v, str) else json.dumps(v, default=str))[: CURSOR_CHARS if k == "cursor" else AUDIT_VALUE]
         for k, v in arguments.items()
         if k in known
     }
     return json.dumps(cut)
-
-
-def answer_size(result: Any) -> int:
-    """Count the characters of the text of a tool result.
-
-    Returns:
-        The sum of the text of each content item, 0 if the result has no content.
-
-    Raises:
-        Nothing."""
-    content = result.content if isinstance(result, CallToolResult) else []
-    return sum(len(getattr(c, "text", "") or "") for c in content)
 
 
 def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | None = None) -> MCPServer:
@@ -162,6 +212,7 @@ def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | 
     - name is the name of the profile for the log.
     - Without a Concourse, the server has no ci_build_log.
     - With the rate_limit of the profile, each tool takes at most that many calls per minute.
+    - Each profile has the tool result_page: the other pages of a large answer.
     - It logs the count of the tools.
 
     Returns:
@@ -171,13 +222,16 @@ def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | 
         Nothing."""
     objects: dict[type, object] = {ReadTools: ReadTools(api, profile, ci), ProbeTools: ProbeTools(api)}
     skip = set() if ci is not None else {"ci_build_log"}
-    server = AuditedServer(name, api, RateLimit(profile.rate_limit) if profile.rate_limit else None)
+    pager = Pager(profile.bounds)
+    server = AuditedServer(name, api, pager, RateLimit(profile.rate_limit) if profile.rate_limit else None)
     counts = []
     for cls in profile.tools:
         names = [n for n in tool_names(cls) if n not in skip]
         for tool in names:
             server.add_tool_of(getattr(objects[cls], tool), HINTS[cls])
         counts.append(f"{len(names)} {CATEGORIES[cls]}")
+    server.add_tool_of(pager.result_page, READ_HINT)
+    counts.append("1 page")
     total = sum(int(c.split()[0]) for c in counts)
     log.info("profile %s: %d tools (%s)", name, total, ", ".join(counts))
     return server

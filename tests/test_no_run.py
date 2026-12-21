@@ -17,7 +17,7 @@ FORBIDDEN_TEXT = ("run_command", "subprocess", "sh -c", "shell")
 
 # The modules with tool code. server.py starts the MCP server (server.run, uvicorn.run): it holds no
 # tool.
-TOOL_MODULES = ("tools.py", "probe.py", "redact.py", "limits.py", "profiles.py")
+TOOL_MODULES = ("tools.py", "probe.py", "pages.py", "redact.py", "limits.py", "profiles.py")
 
 
 def run_calls(source: str) -> list[int]:

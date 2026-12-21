@@ -18,7 +18,8 @@ from ktest_api import Platform, Pod, ProbeResult, net
 
 from .tools import ask, plain
 
-# The MTU values that pod_probe tests: the smallest IPv4 MTU, and a jumbo frame.
+# The MTU values that pod_probe tests: the smallest IPv4 MTU, and a jumbo frame. They are limits of an
+# argument, not sizes of an answer: thus they are not in Bounds.
 MTU_MIN = 68
 MTU_MAX = 9216
 
