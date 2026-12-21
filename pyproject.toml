@@ -50,6 +50,7 @@ preview = true
 explicit-preview-rules = true  # only the preview rules in the list below, by their full code
 select = [
     "F",  # pyflakes: unused and undefined names, format strings
+    "I001",  # import order and groups (replaces pylint wrong-import-order and ungrouped-imports)
     "E4", "E7", "E9", "E501", "W291", "W292", "W293", "W391", "W605",  # pycodestyle
     "N801", "N802", "N803", "N804", "N805", "N806", "N815", "N816",  # names (pylint invalid-name)
     "A001", "A002", "A004",  # redefined-builtin
@@ -70,6 +71,9 @@ select = [
     "PLW1509", "PLW1510", "PLW1514", "PLW2101", "PLW3301",
 ]
 dummy-variable-rgx = "^(_.*|ignored_.*|unused_.*)$"
+
+[tool.ruff.lint.isort]
+known-first-party = ["ktest_mcp"]
 
 [tool.ruff.lint.flake8-builtins]
 # type= and vars= are words of the API.
@@ -94,7 +98,7 @@ enable = [
     # Names: ruff has no check of the style of module-level constants (UPPER_CASE).
     "invalid-name",
     # Imports
-    "wrong-import-order", "ungrouped-imports", "cyclic-import",
+    "cyclic-import",
     # Code and design
     "duplicate-code", "too-many-ancestors", "consider-using-with",
     # Classes

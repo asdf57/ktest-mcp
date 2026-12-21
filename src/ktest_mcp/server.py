@@ -36,17 +36,16 @@ from typing import Any, override
 
 import anyio
 import uvicorn
+from ktest_api import Platform, concourse
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
-from ktest_api import Platform, concourse
-
 from .http import http_address, http_app, loopback, read_token
 from .limits import NodeLocks, RateLimit
-from .profiles import PROFILES, Profile
 from .pages import PAGE_TOOL, Pager, Reply
 from .probe import ProbeTools, probe_nodes
+from .profiles import PROFILES, Profile
 from .tools import INSTRUCTIONS, ReadTools, tool_names
 
 log = logging.getLogger("ktest_mcp")

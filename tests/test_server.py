@@ -1,10 +1,10 @@
 """The MCP server: its profiles and tools, the values that they refuse, and the commands that they send."""
 
 import asyncio
-import datetime
-import json
 import dataclasses
+import datetime
 import inspect
+import json
 import re
 import threading
 import time
@@ -14,20 +14,20 @@ from typing import Any
 from unittest import mock
 
 from _fake import SiteTestCase
-from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
-
+from ktest_api import Error, Event, FileContent, Items, Journal, JSONError, K8sNode, Limits, LogLine, Refused
 from ktest_api.cri import Container
 from ktest_api.device import Device, Mlx
 from ktest_api.net import ProbeResult, TcState
-from ktest_api import Error, Event, FileContent, Items, Journal, JSONError, K8sNode, Limits, LogLine, Refused
-from ktest_mcp.limits import NodeLocks, RateLimit
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
 from ktest_mcp import profiles
+from ktest_mcp.limits import NodeLocks, RateLimit
+from ktest_mcp.pages import HEADER, PAGE_TOOL, Pager
+from ktest_mcp.probe import ProbeTools, probe_nodes
 from ktest_mcp.profiles import PROFILES, Bounds, Profile
 from ktest_mcp.redact import LAST_APPLIED, REMOVED, api_version, redact
 from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
-from ktest_mcp.pages import HEADER, PAGE_TOOL, Pager
-from ktest_mcp.probe import ProbeTools, probe_nodes
 from ktest_mcp.tools import ReadTools, ask, event_row, node_row, plain, quantity, sandbox_row, tool_names
 
 READ_NAMES = set(tool_names(ReadTools))

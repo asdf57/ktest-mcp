@@ -21,8 +21,9 @@ below are copies of the rules that apply here, with one added rule.
 
 - All Python code must pass ty (types), ruff check and pylint (lint), and ruff format (format), with
   a line length of 120. Do not use other tools for these jobs (yapf, black, flake8).
-- pylint does only the checks that ruff and ty do not have, for example cyclic-import, duplicate-code,
-  wrong-import-order and attribute-defined-outside-init. The list is in `pyproject.toml`.
+- pylint does only the checks that ruff and ty do not have, for example cyclic-import, duplicate-code
+  and attribute-defined-outside-init. The list is in `pyproject.toml`.
+- ruff check sorts the imports (I001). Fix the order with `ruff check --fix --select I001`.
 - Run `make test` after each change. It runs these tools and the unit tests with coverage. It
   must exit with 0.
 - Write the unit tests for pytest. pytest runs them in parallel (pytest-xdist), so a unit test must

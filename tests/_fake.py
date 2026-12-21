@@ -33,6 +33,7 @@ from unittest import mock
 
 import ktest_api
 from ktest_api._ssh import PATH_PREFIX
+
 from ktest_mcp.profiles import PROFILES
 
 # The Kubernetes node of the fake cluster. It matches the inventory host w1 by its address.

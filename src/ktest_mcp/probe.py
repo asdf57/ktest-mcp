@@ -12,9 +12,8 @@ tests/test_no_probe.py checks that the read tools send no probe."""
 
 from typing import Any
 
-from mcp.server.mcpserver.exceptions import ToolError
-
 from ktest_api import Platform, Pod, ProbeResult, net
+from mcp.server.mcpserver.exceptions import ToolError
 
 from .tools import ask, plain
 

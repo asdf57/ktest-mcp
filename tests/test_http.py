@@ -1,6 +1,7 @@
 """The HTTP mode of the server: the transport, the address, the token, and the Host and Origin checks."""
 
 import argparse
+import json
 import os
 import pathlib
 import shutil
@@ -12,7 +13,6 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-import json
 from typing import Any
 from unittest import mock
 

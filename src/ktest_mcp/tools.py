@@ -15,8 +15,6 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
 
-from mcp.server.mcpserver.exceptions import ToolError
-
 from ktest_api import (
     Device,
     Error,
@@ -35,6 +33,7 @@ from ktest_api import (
     concourse,
     deb,
 )
+from mcp.server.mcpserver.exceptions import ToolError
 
 from .redact import LAST_APPLIED, ReadKind, api_version, redact
 

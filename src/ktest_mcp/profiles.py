@@ -28,8 +28,8 @@ from typing import get_args
 
 from ktest_api import Limits
 
-from .redact import ReadKind
 from .probe import ProbeTools
+from .redact import ReadKind
 from .tools import ReadTools
 
 
