@@ -26,6 +26,22 @@ from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
 from ktest_mcp.tools import ReadTools, ask, event_row, node_row, plain, tool_names
 
 READ_NAMES = set(tool_names(ReadTools))
+# The tools whose result has typed objects of ktest-api: include_raw adds their .raw.
+RAW_TOOLS = (
+    "node_journal",
+    "node_processes",
+    "node_packages",
+    "node_kernel_problems",
+    "node_journal_boots",
+    "node_filesystems",
+    "node_certificates",
+    "node_containers",
+    "node_interfaces",
+    "node_units",
+    "k8s_events",
+    "k8s_nodes",
+    "k8s_pods",
+)
 READ = PROFILES["read"]
 
 # The arguments of each tool for the exact commands. HostileInputTest changes one argument at a time.
@@ -450,7 +466,9 @@ class ServerTest(unittest.TestCase):
                 "nodeInfo": {"osImage": "Debian 13", "kubeletVersion": "v1.34.1"},
             },
         }
-        row = node_row(K8sNode.from_raw(full))
+        row = node_row(K8sNode.from_raw(full, raw=True))
+        self.assertNotIn("raw", row)
+        self.assertEqual(node_row(K8sNode.from_raw(full, raw=True), include_raw=True)["raw"], full)
         self.assertEqual(row["taints"], [{"key": "k", "value": "", "effect": "NoSchedule"}])
         self.assertEqual(
             row["conditions"][0],
@@ -559,7 +577,7 @@ class Overlap:
         self.running = 0
         self.most = 0
 
-    def __call__(self) -> list[Any]:
+    def __call__(self, raw: bool = False) -> list[Any]:
         with self.lock:
             self.running += 1
             self.most = max(self.most, self.running)
@@ -613,9 +631,11 @@ class MaxItemsTest(unittest.TestCase):
         self.assertEqual((found["truncated"], [n["name"] for n in found["items"]]), (True, ["a", "b"]))
         self.assertEqual(read.k8s_pods(max_items=5), {"truncated": False, "items": []})
         self.assertEqual(read.k8s_events(), {"truncated": False, "items": []})
-        api.k8s.nodes.assert_called_once_with(limit=2)
-        api.k8s.pods.assert_called_once_with(namespace=None, selector=None, node=None, limit=5)
-        api.k8s.events.assert_called_once_with(namespace=None, object_name=None, warnings_only=False, limit=None)
+        api.k8s.nodes.assert_called_once_with(limit=2, raw=True)
+        api.k8s.pods.assert_called_once_with(namespace=None, selector=None, node=None, limit=5, raw=False)
+        api.k8s.events.assert_called_once_with(
+            namespace=None, object_name=None, warnings_only=False, limit=None, raw=False
+        )
 
     def test_iptables_tells_a_cut_chain(self) -> None:
         api = no_nodes()
@@ -710,6 +730,29 @@ class SiteToolTest(SiteTestCase):
         interfaces = call(server, "node_interfaces", {"node": "w1"}).structured_content
         self.assertEqual([i["name"] for i in interfaces["result"]], ["eth0"])
         self.assertNotIn("netns", interfaces["result"][0])
+
+    def test_include_raw_adds_what_the_source_sent(self) -> None:
+        with self.assertLogs("ktest_mcp"):
+            server = build("read", PROFILES["read"], self.t)
+        tools = listed(server)
+        with_flag = sorted(n for n, t in tools.items() if "include_raw" in t.input_schema.get("properties", {}))
+        self.assertEqual(with_flag, sorted(RAW_TOOLS))
+        for name in with_flag:
+            with self.subTest(tool=name), self.assertLogs("ktest_mcp"):
+                result = call(server, name, dict(BASE_ARGS[name], include_raw=True))
+                json.dumps(result.structured_content)
+        with self.assertLogs("ktest_mcp"):
+            plain_rows = call(server, "node_interfaces", {"node": "w1"}).structured_content["result"]
+            raw_rows = call(server, "node_interfaces", {"node": "w1", "include_raw": True}).structured_content["result"]
+            pods = call(server, "k8s_pods", {"namespace": "env", "include_raw": True}).structured_content
+            nodes = call(server, "k8s_nodes", {"include_raw": True}).structured_content
+        self.assertNotIn("raw", plain_rows[0])
+        self.assertEqual(raw_rows[0]["raw"]["ifname"], "eth0")
+        self.assertNotIn("netns", raw_rows[0])
+        env = pods["items"][0]["raw"]["spec"]["containers"][0]["env"][0]
+        self.assertEqual(env["name"], "TOKEN")
+        self.assertNotIn("secret", json.dumps(pods))  # the env value is removed as in k8s_get
+        self.assertEqual(nodes["items"][0]["raw"]["metadata"]["name"], "w1")
 
     def test_plain_skips_back_references_and_raw(self) -> None:
         node = self.t.node("w1")

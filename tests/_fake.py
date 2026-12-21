@@ -57,6 +57,15 @@ CONFIG_MAP = {
     "data": {"password": "p", "mode": "x"},
 }
 
+# A pod with an env value, at /api/v1/namespaces/env/pods.
+ENV_POD = {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {"name": "p", "namespace": "env", "uid": "u1"},
+    "spec": {"nodeName": "w1", "containers": [{"name": "c", "env": [{"name": "TOKEN", "value": "secret"}]}]},
+    "status": {"phase": "Running"},
+}
+
 # The fake ssh: ssh [options] <host> -- <remote>. It appends the remote command to $FAKE_SSH_LOG as one
 # JSON line.
 FAKE_SSH = """\
@@ -114,7 +123,8 @@ elif words[:2] == ["head", "-c"]:
 
 
 class _API(http.server.BaseHTTPRequestHandler):
-    """A cluster with the node w1 and no other objects. It records the method and the path of each call."""
+    """A cluster with the node w1, the ConfigMap ns/cm and the pod env/p, and no other objects. It
+    records the method and the path of each call."""
 
     def do_GET(self) -> None:
         self.record()
@@ -127,6 +137,8 @@ class _API(http.server.BaseHTTPRequestHandler):
             body = CONFIG_MAP
         elif path == "/api/v1/nodes":
             body = {"kind": "NodeList", "items": [NODE]}
+        elif path == "/api/v1/namespaces/env/pods":
+            body = {"kind": "PodList", "items": [ENV_POD]}
         else:
             body = {"items": []}
         self.reply(200, body)

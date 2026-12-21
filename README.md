@@ -471,6 +471,19 @@ Lease and CustomResourceDefinition.
 
 Secret is not in the list.
 
+### Raw data
+
+The answer of a tool has the fields that ktest-api reads, not the raw data.
+The argument `include_raw` adds it.
+
+- With `include_raw: true`, each object of the answer has `raw`: what the node or the API sent.
+- Without it, the answer has no `raw`.
+- These tools take it: `node_journal`, `node_kernel_problems`, `node_journal_boots`, `node_processes`,
+  `node_packages`, `node_filesystems`, `node_certificates`, `node_containers`, `node_interfaces`,
+  `node_units`, `k8s_events`, `k8s_nodes`, `k8s_pods`.
+- The tool removes the values of a Kubernetes object as `k8s_get` does (env values, for example).
+- `node_journal`, `node_kernel_problems` and `node_units` then read all the fields (more data).
+
 ### In CI
 
 `ci_build_log` gives the log of a Concourse build, or of a rerun.

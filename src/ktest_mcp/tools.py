@@ -121,15 +121,15 @@ def plain(value: Any, include_raw: bool = False) -> Any:
     return SKIP
 
 
-def as_dicts(items: list[Any]) -> list[dict[str, Any]]:
-    """Convert dataclass objects to plain dicts with plain().
+def as_dicts(items: list[Any], include_raw: bool = False) -> list[dict[str, Any]]:
+    """Convert dataclass objects to plain dicts with plain(). include_raw keeps the field raw.
 
     Returns:
         One dict for each item, in the same order.
 
     Raises:
         Nothing."""
-    return [plain(i) for i in items]
+    return [plain(i, include_raw) for i in items]
 
 
 class ReadTools:
@@ -174,13 +174,15 @@ class ReadTools:
         priority: str | None = None,
         kernel: bool = False,
         max_entries: int | None = None,
+        include_raw: bool = False,
     ) -> dict[str, Any]:
         """The journal entries of a node. boot: 0 is the current boot, -1 the previous, null all boots.
         since/until: a journalctl time ("-10m", "2026-12-15 10:00:00"). text: only the entries whose
         message contains this text (literal, case-sensitive, at most 200 characters). priority: for
         example "err" or "0..3". kernel=true gives the kernel messages (as dmesg). t is the seconds
         since the boot. The node sends only the newest max_entries entries that match. The profile has a
-        limit: a larger value or no value gives the limit.
+        limit: a larger value or no value gives the limit. include_raw=true adds raw to each entry: all the
+        fields of the journal entry (more data).
 
         Returns:
             matched (the count of entries that the node sent), truncated (true if the journal has more
@@ -203,8 +205,9 @@ class ReadTools:
             priority=priority,
             kernel=kernel,
             limit=max_entries,
+            raw=include_raw,
         )
-        return {"matched": j.matched, "truncated": j.truncated, "entries": as_dicts(j.entries)}
+        return {"matched": j.matched, "truncated": j.truncated, "entries": as_dicts(j.entries, include_raw)}
 
     def node_file(self, node: str, path: str) -> dict[str, Any]:
         """The content of a file on a node. A sysctl is also a file.
@@ -226,9 +229,10 @@ class ReadTools:
             return {"exists": False}
         return {"exists": True, "truncated": found.truncated, "content": found.text}
 
-    def node_processes(self, node: str, name: str = "") -> list[dict[str, Any]]:
+    def node_processes(self, node: str, name: str = "", include_raw: bool = False) -> list[dict[str, Any]]:
         """The processes on a node whose command name contains name (literal; empty: all). Each has
         its state as the STAT column of ps (R, S, D, Z, ...), its age in seconds and its command line.
+        include_raw=true adds raw to each object: what the node or the API sent.
 
         Returns:
             The processes. The list is empty if no process matches.
@@ -238,11 +242,12 @@ class ReadTools:
                 (SSH, a command, the API, the time) also gives a ToolError with its message."""
         if len(name) > TEXT_LIMIT:
             raise ToolError(f"name must have at most {TEXT_LIMIT} characters")
-        return as_dicts(ask(self._node(node).processes, re.escape(name)))
+        return as_dicts(ask(self._node(node).processes, re.escape(name), raw=include_raw), include_raw)
 
-    def node_packages(self, node: str, pattern: str = "*") -> list[dict[str, Any]]:
+    def node_packages(self, node: str, pattern: str = "*", include_raw: bool = False) -> list[dict[str, Any]]:
         """The dpkg packages on a node whose names match pattern: a package name with the glob
-        characters *, ? and [...], for example "kube*".
+        characters *, ? and [...], for example "kube*". include_raw=true adds raw to each object: what the
+        node or the API sent.
 
         Returns:
             The packages. The list is empty if none matches.
@@ -250,15 +255,18 @@ class ReadTools:
         Raises:
             ToolError: the node is not in the site; the pattern has a wrong form. A failure of ktest-api (SSH,
                 a command, the API, the time) also gives a ToolError with its message."""
-        return as_dicts(ask(self._node(node).dpkg.packages, pattern))
+        return as_dicts(ask(self._node(node).dpkg.packages, pattern, raw=include_raw), include_raw)
 
-    def node_kernel_problems(self, node: str, boot: int | None = 0, keep: int | None = None) -> dict[str, Any]:
+    def node_kernel_problems(
+        self, node: str, boot: int | None = 0, keep: int | None = None, include_raw: bool = False
+    ) -> dict[str, Any]:
         """A short form for common kernel problems: hung tasks, OOM kills, Oops and BUG, lockups,
         segfaults, disk I/O errors, a full conntrack table. boot: 0 is the current boot, -1 the previous,
         null all boots. For other messages, or the messages around one, use node_journal with kernel=true
         and since/until. keep: the answer holds only the first keep entries (default: each entry that the
         node sends); matched still counts each entry. The node sends only the newest entries, at most the
-        max_entries of the profile.
+        max_entries of the profile. include_raw=true adds raw to each entry: all the fields of the journal
+        entry (more data).
 
         Returns:
             matched (the count of entries that match), truncated (true if the journal has more matching
@@ -267,13 +275,13 @@ class ReadTools:
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        j = ask(self._node(node).journal.kernel_problems, boot=boot, keep=keep)
-        return {"matched": j.matched, "truncated": j.truncated, "entries": as_dicts(j.entries)}
+        j = ask(self._node(node).journal.kernel_problems, boot=boot, keep=keep, raw=include_raw)
+        return {"matched": j.matched, "truncated": j.truncated, "entries": as_dicts(j.entries, include_raw)}
 
-    def node_journal_boots(self, node: str) -> list[dict[str, Any]]:
+    def node_journal_boots(self, node: str, include_raw: bool = False) -> list[dict[str, Any]]:
         """The boots in the journal of a node, oldest first. index is the boot for node_journal. The
         times of the first and last entry are Unix seconds; the last entry before a crash is the last
-        sign of life.
+        sign of life. include_raw=true adds raw to each object: what the node or the API sent.
 
         Returns:
             The boots.
@@ -281,7 +289,7 @@ class ReadTools:
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        return as_dicts(ask(self._node(node).journal.boots))
+        return as_dicts(ask(self._node(node).journal.boots, raw=include_raw), include_raw)
 
     def node_resources(self, node: str) -> dict[str, Any]:
         """The memory (in MiB), the load average and the pressure (PSI) of a node. The pressure is the
@@ -306,9 +314,10 @@ class ReadTools:
             "pressure": {x: file_text(n, f"/proc/pressure/{x}") for x in PRESSURE},
         }
 
-    def node_filesystems(self, node: str, pseudo: bool = False) -> list[dict[str, Any]]:
+    def node_filesystems(self, node: str, pseudo: bool = False, include_raw: bool = False) -> list[dict[str, Any]]:
         """The mounted filesystems of a node with their size, use and inodes, in bytes. By default it leaves
         out tmpfs, overlay and the other filesystems that use no disk. pseudo=true keeps them.
+        include_raw=true adds raw to each object: what the node or the API sent.
 
         Returns:
             One row for each mount, with used_percent (0 if the size is 0).
@@ -316,17 +325,18 @@ class ReadTools:
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        found = ask(self._node(node).filesystems)
+        found = ask(self._node(node).filesystems, raw=include_raw)
         return [
-            dict(plain(f), used_percent=round(100 * f.used / f.size) if f.size else 0)
+            dict(plain(f, include_raw), used_percent=round(100 * f.used / f.size) if f.size else 0)
             for f in found
             if pseudo or f.kind not in PSEUDO_FILESYSTEMS
         ]
 
-    def node_certificates(self, node: str) -> list[dict[str, Any]]:
+    def node_certificates(self, node: str, include_raw: bool = False) -> list[dict[str, Any]]:
         """The Kubernetes certificates of a node (the exact paths of allowed_certificate_paths in the profile) with
         their end date and the days that are left. A path that does not exist on the node is not in the list. A
-        pattern (with "*", "?" or "[") is not read: it only allows a real path.
+        pattern (with "*", "?" or "[") is not read: it only allows a real path. include_raw=true adds raw to
+        each object: what the node or the API sent.
 
         Returns:
             The certificates. The list is empty if the node has none of the paths.
@@ -340,9 +350,9 @@ class ReadTools:
         for path in self.profile.limits.allowed_certificate_paths or ():
             if any(c in path for c in "*?["):
                 continue  # a pattern: it allows the real path of a symlink
-            cert = ask(n.certificate, path)
+            cert = ask(n.certificate, path, raw=include_raw)
             if cert is not None:
-                found.append(dict(plain(cert), days_left=int((cert.not_after - now) / 86400)))
+                found.append(dict(plain(cert, include_raw), days_left=int((cert.not_after - now) / 86400)))
         return found
 
     def node_iptables(
@@ -378,9 +388,10 @@ class ReadTools:
             "rules": rules[:max_rules],
         }
 
-    def node_containers(self, node: str, state: str | None = None) -> list[dict[str, Any]]:
+    def node_containers(self, node: str, state: str | None = None, include_raw: bool = False) -> list[dict[str, Any]]:
         """The containers of the container runtime on a node, also the exited ones, oldest first.
         state: created, running, exited or unknown. It works also when the API server is down.
+        include_raw=true adds raw to each object: what the node or the API sent.
 
         Returns:
             The containers. The list is empty if none matches.
@@ -388,10 +399,11 @@ class ReadTools:
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        return as_dicts(ask(self._node(node).cri.containers, state=state))
+        return as_dicts(ask(self._node(node).cri.containers, state=state, raw=include_raw), include_raw)
 
-    def node_interfaces(self, node: str) -> list[dict[str, Any]]:
+    def node_interfaces(self, node: str, include_raw: bool = False) -> list[dict[str, Any]]:
         """The network interfaces of a node: the name, the kind, the MTU, up or down, the addresses.
+        include_raw=true adds raw to each object: what the node or the API sent.
 
         Returns:
             The interfaces.
@@ -399,11 +411,12 @@ class ReadTools:
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        return as_dicts(ask(self._node(node).netns.interfaces))
+        return as_dicts(ask(self._node(node).netns.interfaces, raw=include_raw), include_raw)
 
-    def node_units(self, node: str) -> list[dict[str, Any]]:
+    def node_units(self, node: str, include_raw: bool = False) -> list[dict[str, Any]]:
         """The systemd units that started in the current boot of a node, in the order of their start,
-        with their state, result and restarts. The times are seconds since the boot.
+        with their state, result and restarts. The times are seconds since the boot. include_raw=true adds
+        raw to each unit: all the properties of systemctl show (about 10 KB for each unit).
 
         Returns:
             The units.
@@ -411,7 +424,7 @@ class ReadTools:
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        return as_dicts(ask(self._node(node).systemd.unit_timeline))
+        return as_dicts(ask(self._node(node).systemd.unit_timeline, raw=include_raw), include_raw)
 
     def k8s_get(self, kind: ReadKind, name: str, namespace: str | None = None) -> dict[str, Any] | None:
         """One Kubernetes object of a kind in the list (no Secret). The tool removes the values that can hold
@@ -485,11 +498,13 @@ class ReadTools:
         object_name: str | None = None,
         warnings_only: bool = False,
         max_items: int | None = None,
+        include_raw: bool = False,
     ) -> dict[str, Any]:
         """The Kubernetes events: the reason why a pod does not start, is killed or restarts. namespace:
         null for all namespaces. object_name: only the events of that object. The API sends only the
         first max_items events, in its own order, not the oldest. The tool sorts them, oldest first. The
-        profile has a limit: a larger value or no value gives the limit.
+        profile has a limit: a larger value or no value gives the limit. include_raw=true adds raw to each
+        item: the API object, with the values removed as in k8s_get.
 
         Returns:
             truncated (true if the limit cut the list: the API has more) and the items.
@@ -504,13 +519,15 @@ class ReadTools:
             object_name=object_name,
             warnings_only=warnings_only,
             limit=max_items,
+            raw=include_raw,
         )
         return {"truncated": events.truncated, "items": [event_row(e) for e in events]}
 
-    def k8s_nodes(self, max_items: int | None = None) -> dict[str, Any]:
+    def k8s_nodes(self, max_items: int | None = None, include_raw: bool = False) -> dict[str, Any]:
         """The nodes as the API sees them: the conditions (Ready, MemoryPressure, DiskPressure, ...),
         the taints, if they are cordoned, the allocatable resources and the versions. The API sends only
         the first max_items nodes. The profile has a limit: a larger value or no value gives the limit.
+        include_raw=true adds raw to each item: the API object, with the values removed as in k8s_get.
 
         Returns:
             truncated (true if the limit cut the list: the API has more) and one item for
@@ -519,8 +536,8 @@ class ReadTools:
         Raises:
             ToolError: max_items is less than 1; the API refuses the call. A failure of ktest-api (the
                 API, the time) also gives a ToolError with its message."""
-        nodes = ask(self.api.k8s.nodes, limit=max_items)
-        return {"truncated": nodes.truncated, "items": [node_row(n) for n in nodes]}
+        nodes = ask(self.api.k8s.nodes, limit=max_items, raw=True)  # node_row reads .raw
+        return {"truncated": nodes.truncated, "items": [node_row(n, include_raw) for n in nodes]}
 
     def k8s_pods(
         self,
@@ -528,10 +545,11 @@ class ReadTools:
         selector: str | None = None,
         node: str | None = None,
         max_items: int | None = None,
+        include_raw: bool = False,
     ) -> dict[str, Any]:
         """The pods, with the state as the STATUS column of kubectl, ready, restarts and the node. The API
         sends only the first max_items pods. The profile has a limit: a larger value or no value gives the
-        limit.
+        limit. include_raw=true adds raw to each item: the API object, with the values removed as in k8s_get.
 
         Returns:
             truncated (true if the limit cut the list: the API has more) and the items.
@@ -541,8 +559,10 @@ class ReadTools:
             ToolError: max_items is less than 1; a namespace, a selector or a node name has a wrong form; the
                 API refuses the call. A failure of ktest-api (the API, the time) also gives a
                 ToolError with its message."""
-        pods = ask(self.api.k8s.pods, namespace=namespace, selector=selector, node=node, limit=max_items)
-        return {"truncated": pods.truncated, "items": as_dicts(pods)}
+        pods = ask(
+            self.api.k8s.pods, namespace=namespace, selector=selector, node=node, limit=max_items, raw=include_raw
+        )
+        return {"truncated": pods.truncated, "items": [api_row(plain(p), p.raw) for p in pods]}
 
     def ci_build_log(
         self,
@@ -613,15 +633,27 @@ class ReadTools:
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")  # a color or cursor code in a terminal log
 
 
+def api_row(row: dict[str, Any], raw: dict[str, Any] | None) -> dict[str, Any]:
+    """Add the API object of a row as raw, with the values removed as in k8s_get.
+
+    Returns:
+        The row with raw, or the row as it is if raw is None.
+
+    Raises:
+        Nothing."""
+    return row if raw is None else dict(row, raw=redact(raw))
+
+
 def event_row(e: Event) -> dict[str, Any]:
     """Get the fields of an event that tell what happened.
 
     Returns:
-        The time, the type, the reason, the object, the message and the count.
+        The time, the type, the reason, the object, the message and the count. raw: the API object, if
+        the event has it (raw=True).
 
     Raises:
         Nothing."""
-    return {
+    row = {
         "time": e.time,
         "type": e.type,
         "reason": e.reason,
@@ -629,21 +661,24 @@ def event_row(e: Event) -> dict[str, Any]:
         "message": e.message,
         "count": e.count,
     }
+    return api_row(row, e.raw)
 
 
-def node_row(n: K8sNode) -> dict[str, Any]:
+def node_row(n: K8sNode, include_raw: bool = False) -> dict[str, Any]:
     """Get the fields of a Node object that tell its health. The typed fields come from K8sNode; the
     reason and the time of each condition and the OS image come from .raw (K8sNode does not have them).
+    Get n from k8s.nodes(raw=True).
 
     Returns:
         The name, the conditions, unschedulable, the taints, allocatable and the versions. A missing
-        field gives "", [] or {}.
+        field gives "", [] or {}. include_raw adds raw: the API object, with the values removed as in
+        k8s_get.
 
     Raises:
         Nothing."""
-    status = n.raw.get("status") or {}
+    status = (n.raw or {}).get("status") or {}
     raw_conditions = {c.get("type"): c for c in status.get("conditions") or [] if isinstance(c, dict)}
-    return {
+    row = {
         "name": n.name,
         "conditions": [
             {
@@ -662,6 +697,7 @@ def node_row(n: K8sNode) -> dict[str, Any]:
         "os": (status.get("nodeInfo") or {}).get("osImage") or "",
         "runtime": n.container_runtime,
     }
+    return api_row(row, n.raw if include_raw else None)
 
 
 INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a site. Start with nodes.
