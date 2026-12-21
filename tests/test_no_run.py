@@ -7,26 +7,26 @@ import inspect
 import pathlib
 import unittest
 
-from ktest_mcp.tools.common import tool_names
 from ktest_mcp.tools.probe import ProbeTools
 from ktest_mcp.tools.read import ReadTools
+from ktest_mcp.utils import tool_names
 
 SRC = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp"
 
 # The texts that tell of a command that the tool code builds itself.
 FORBIDDEN_TEXT = ("run_command", "subprocess", "sh -c", "shell")
 
-TOOLS = SRC / "tools"
-
-# The modules with tool code outside the package tools. server.py starts the MCP server (server.run,
-# uvicorn.run): it holds no tool.
-OTHER_MODULES = ("pages.py", "redact.py", "limits.py", "profiles.py")
+# The modules that may call run(): they start the server and hold no tool. The scan reads each other module
+# of the package. A new module is in the scan automatically.
+EXEMPT = {
+    "server.py": "starts the HTTP server (uvicorn.run); its docstring says 'no shell'",
+    "stdio.py": "starts the stdio server (anyio.run, low.run)",
+}
 
 
 def scanned_files() -> list[pathlib.Path]:
-    """Each file with tool code: each file in the package tools, and the other modules.
-    A new file in tools/ is in the scan automatically."""
-    return sorted(TOOLS.rglob("*.py")) + [SRC / name for name in OTHER_MODULES]
+    """Each module of the package, except the EXEMPT modules."""
+    return [p for p in sorted(SRC.rglob("*.py")) if str(p.relative_to(SRC)) not in EXEMPT]
 
 
 def run_calls(source: str) -> list[int]:
@@ -68,9 +68,14 @@ class NoRunTest(unittest.TestCase):
                 self.assertIn(path, [p.resolve() for p in scanned], name)
 
     def test_the_scan_has_the_tool_files(self) -> None:
-        names = [p.name for p in scanned_files()]
-        for name in ("common.py", "rows.py", "read.py", "probe.py"):
+        names = [str(p.relative_to(SRC)) for p in scanned_files()]
+        for name in ("tools/read.py", "tools/probe.py", "utils.py", "rows.py", "logs.py", "pages.py"):
             self.assertIn(name, names)
+
+    def test_each_exempt_module_exists_and_holds_no_toolset(self) -> None:
+        for name in EXEMPT:
+            source = (SRC / name).read_text(encoding="utf-8")
+            self.assertNotIn("category: ClassVar", source, name)
 
     def test_the_scan_finds_a_run(self) -> None:
         self.assertEqual(run_calls("node.run(['id'])\nimport subprocess\n"), [1, 2])

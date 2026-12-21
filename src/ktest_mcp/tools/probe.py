@@ -16,30 +16,22 @@ tests/test_no_probe.py checks that the read tools send no probe."""
 
 from typing import Any, ClassVar, Literal
 
-from ktest_api import Platform, Pod, net
+from ktest_api import Pod, net
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .common import ToolContext, ask, plain
-from .rows import probe_row
-
-# The tools of ProbeTools, and the arguments of each that name a pod: (namespace, pod). The server takes the
-# locks of the nodes of these pods.
-PROBE_PODS: dict[str, tuple[tuple[str, str], ...]] = {
-    "pod_probe": (("from_namespace", "from_pod"), ("to_namespace", "to_pod")),
-    "pod_path": (("from_namespace", "from_pod"), ("to_namespace", "to_pod")),
-    "pod_dns": (("namespace", "pod"),),
-}
-
-# The MTU values that pod_probe tests: the smallest IPv4 MTU, and a jumbo frame. They are limits of an
-# argument, not sizes of an answer: thus they are not in Bounds.
-MTU_MIN = 68
-MTU_MAX = 9216
+from ..rows import probe_row
+from ..utils import ask, find_pod, get_pod, plain
+from . import ToolContext
 
 
 class ProbeTools:
     """The tools that send test packets from one pod to another pod. Each public method is a tool."""
 
     category: ClassVar[str] = "probe"
+    # The MTU values that pod_probe tests: the smallest IPv4 MTU, and a jumbo frame. They are limits of an
+    # argument, not sizes of an answer: thus they are not in Bounds.
+    MTU_MIN: ClassVar[int] = 68
+    MTU_MAX: ClassVar[int] = 9216
     read_only: ClassVar[bool] = True  # a probe sends test packets and changes no state
 
     def __init__(self, ctx: ToolContext) -> None:
@@ -66,8 +58,8 @@ class ProbeTools:
             ToolError: mtu is not 68 to 9216; a pod does not exist, has no IPv4 address or is not on a node
                 of the site; a name has a wrong form. A failure of ktest-api (SSH, a command, the API, the
                 time) also gives a ToolError with its message."""
-        if mtu is not None and not MTU_MIN <= mtu <= MTU_MAX:
-            raise ToolError(f"mtu must be {MTU_MIN} to {MTU_MAX}")
+        if mtu is not None and not self.MTU_MIN <= mtu <= self.MTU_MAX:
+            raise ToolError(f"mtu must be {self.MTU_MIN} to {self.MTU_MAX}")
         source, _ = self._pod(from_namespace, from_pod)
         target, address = self._pod(to_namespace, to_pod)
         netns = ask(self.api.pod_netns, source)
@@ -124,54 +116,3 @@ class ProbeTools:
         netns = ask(self.api.pod_netns, found)
         answer = ask(netns.dns, name, type, server)
         return {"pod": found.label, "node": found.node, **plain(answer)}
-
-
-def get_pod(api: Platform, namespace: str, name: str) -> Pod:
-    """Get a pod from the API.
-
-    Returns:
-        The pod.
-
-    Raises:
-        ToolError: the pod does not exist; the API call fails."""
-    found = ask(api.k8s.get, "v1", "Pod", name, namespace)
-    if found is None:
-        raise ToolError(f"no pod {namespace}/{name}")
-    return ask(Pod.from_raw, found)
-
-
-def find_pod(api: Platform, namespace: str, name: str) -> tuple[Pod, str]:
-    """Get a pod and its first IPv4 address from the API.
-
-    Returns:
-        The pod and the address.
-
-    Raises:
-        ToolError: the pod does not exist or has no IPv4 address; the API call fails."""
-    pod = get_pod(api, namespace, name)
-    address = next((ip for ip in pod.ips if ":" not in ip), None)
-    if address is None:
-        raise ToolError(f"pod {namespace}/{name} has no IPv4 address")
-    return pod, address
-
-
-def probe_nodes(api: Platform, tool: str, arguments: dict[str, Any]) -> list[str]:
-    """Get the nodes of the site that a probe tool uses: the nodes of its pods (PROBE_PODS). The server takes
-    the lock of each, in this order. Thus two probes cannot wait for each other in a circle.
-
-    Returns:
-        The names of the nodes, sorted, each one time. [] if a pod name is not a str (the tool then refuses
-        the arguments). A node that is not in the site has no name in the list.
-
-    Raises:
-        ToolError: as get_pod()."""
-    pairs = [(arguments.get(ns), arguments.get(name)) for ns, name in PROBE_PODS[tool]]
-    names = set()
-    for namespace, name in pairs:
-        if not isinstance(namespace, str) or not isinstance(name, str):
-            return []
-        pod = get_pod(api, namespace, name)
-        node = ask(api.node, pod.node) if pod.node else None
-        if node is not None:
-            names.add(node.name)
-    return sorted(names)

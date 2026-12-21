@@ -1,7 +1,7 @@
 """The size of each call: each call of ktest-api that can return much data gets its size parameter, and an
 argument of the agent never goes over the Bounds of the profile.
 
-- BoundKeywordTest reads each file in tools/ (as test_no_run.py does). It fails if a sized call has no
+- BoundKeywordTest reads each module of the package. It fails if a sized call has no
   size keyword: then the call would return all the data that the source has.
 - HugeArgumentTest calls each bounded tool with the argument 10**9 against the fake site. The command or
   the query must carry the bound of the profile."""
@@ -15,7 +15,7 @@ from unittest import mock
 from _fake import SiteTestCase
 
 from ktest_mcp.profiles import PROFILES
-from ktest_mcp.tools.common import ToolContext
+from ktest_mcp.tools import ToolContext
 from ktest_mcp.tools.read import ReadTools
 
 SRC = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp"
@@ -67,9 +67,9 @@ def sized_calls(source: str) -> int:
 
 class BoundKeywordTest(unittest.TestCase):
     def test_each_sized_call_has_its_size_keyword(self) -> None:
-        for path in sorted((SRC / "tools").rglob("*.py")):
+        for path in sorted(SRC.rglob("*.py")):
             source = path.read_text(encoding="utf-8")
-            self.assertEqual(unbounded_calls(source), [], path.name)
+            self.assertEqual(unbounded_calls(source), [], str(path.relative_to(SRC)))
         self.assertGreaterEqual(sized_calls((SRC / "tools" / "read.py").read_text(encoding="utf-8")), 10)
 
     def test_the_scan_finds_a_call_without_its_keyword(self) -> None:

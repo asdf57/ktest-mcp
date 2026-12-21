@@ -21,8 +21,8 @@ from ktest_api import (
 )
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..redact import LAST_APPLIED, redact
-from .common import as_dicts, ask, percent, plain, quantity
+from .redact import LAST_APPLIED, redact
+from .utils import as_dicts, ask, percent, plain, quantity
 
 
 def device_row(device: Device, interfaces: dict[str, Interface]) -> dict[str, Any]:

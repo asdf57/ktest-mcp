@@ -3,45 +3,19 @@
 import dataclasses
 import re
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, ParamSpec, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
 
 from ktest_api import (
     Error,
     JSONError,
     Node,
     Platform,
-    concourse,
+    Pod,
 )
 from mcp.server.mcpserver.exceptions import ToolError
 
 if TYPE_CHECKING:
-    from ..profiles import Profile  # profiles.py imports this module for Toolset
-
-
-@dataclasses.dataclass(frozen=True)
-class ToolContext:
-    """What the server gives each toolset when it starts.
-
-    - api: the Platform of the site.
-    - profile: the profile of the server.
-    - ci: the Concourse. None: the server has no CI tool."""
-
-    api: Platform
-    profile: "Profile"
-    ci: concourse.Concourse | None
-
-
-class Toolset(Protocol):
-    """The contract of a toolset: a class in tools/ whose public methods are tools.
-
-    - category: the name of the toolset in the start log, for example "read".
-    - read_only: the MCP hint read_only_hint of each tool of the toolset.
-    - __init__ takes the ToolContext."""
-
-    category: ClassVar[str]
-    read_only: ClassVar[bool]
-
-    def __init__(self, ctx: ToolContext) -> None: ...
+    pass  # profiles.py imports this module for Toolset
 
 
 P = ParamSpec("P")
@@ -252,3 +226,54 @@ def tool_names(cls: type) -> list[str]:
     Raises:
         Nothing."""
     return [name for name, value in vars(cls).items() if not name.startswith("_") and callable(value)]
+
+
+def exact_units(units: list[str]) -> None:
+    """Check the units of node_journal: each is one exact unit name, not a glob. A glob ("*") selects the
+    journal of each unit. Returns nothing.
+
+    Raises:
+        ToolError: a unit has "*", "?", "[" or "]"."""
+    for unit in units:
+        if any(c in unit for c in "*?[]"):
+            raise ToolError(f"units: {unit[:60]!r} is a glob: give an exact unit name")
+
+
+def check_match(match: str | None, chars: int) -> None:
+    """Check the argument match of a tool: 1 to `chars` characters. Returns nothing.
+
+    Raises:
+        ToolError: match is empty or longer than chars, or it has a NUL character."""
+    if match is not None and not 1 <= len(match) <= chars:
+        raise ToolError(f"match must have 1 to {chars} characters")
+    if match is not None and "\x00" in match:
+        raise ToolError("match must not have a NUL character")
+
+
+def get_pod(api: Platform, namespace: str, name: str) -> Pod:
+    """Get a pod from the API.
+
+    Returns:
+        The pod.
+
+    Raises:
+        ToolError: the pod does not exist; the API call fails."""
+    found = ask(api.k8s.get, "v1", "Pod", name, namespace)
+    if found is None:
+        raise ToolError(f"no pod {namespace}/{name}")
+    return ask(Pod.from_raw, found)
+
+
+def find_pod(api: Platform, namespace: str, name: str) -> tuple[Pod, str]:
+    """Get a pod and its first IPv4 address from the API.
+
+    Returns:
+        The pod and the address.
+
+    Raises:
+        ToolError: the pod does not exist or has no IPv4 address; the API call fails."""
+    pod = get_pod(api, namespace, name)
+    address = next((ip for ip in pod.ips if ":" not in ip), None)
+    if address is None:
+        raise ToolError(f"pod {namespace}/{name} has no IPv4 address")
+    return pod, address

@@ -2,9 +2,13 @@
 ktest-api enforces the Limits of the profile."""
 
 import collections
+from typing import Any
 
 import anyio
+from ktest_api import Platform
 from mcp.server.mcpserver.exceptions import ToolError
+
+from .utils import ask, get_pod
 
 
 class RateLimit:
@@ -42,3 +46,34 @@ class NodeLocks:
         Returns:
             The lock. Raises nothing."""
         return self.locks.setdefault(node, anyio.Lock())
+
+
+# The tools of ProbeTools, and the arguments of each that name a pod: (namespace, pod). The server takes the
+# locks of the nodes of these pods.
+PROBE_PODS: dict[str, tuple[tuple[str, str], ...]] = {
+    "pod_probe": (("from_namespace", "from_pod"), ("to_namespace", "to_pod")),
+    "pod_path": (("from_namespace", "from_pod"), ("to_namespace", "to_pod")),
+    "pod_dns": (("namespace", "pod"),),
+}
+
+
+def probe_nodes(api: Platform, tool: str, arguments: dict[str, Any]) -> list[str]:
+    """Get the nodes of the site that a probe tool uses: the nodes of its pods (PROBE_PODS). The server takes
+    the lock of each, in this order. Thus two probes cannot wait for each other in a circle.
+
+    Returns:
+        The names of the nodes, sorted, each one time. [] if a pod name is not a str (the tool then refuses
+        the arguments). A node that is not in the site has no name in the list.
+
+    Raises:
+        ToolError: as get_pod()."""
+    pairs = [(arguments.get(ns), arguments.get(name)) for ns, name in PROBE_PODS[tool]]
+    names = set()
+    for namespace, name in pairs:
+        if not isinstance(namespace, str) or not isinstance(name, str):
+            return []
+        pod = get_pod(api, namespace, name)
+        node = ask(api.node, pod.node) if pod.node else None
+        if node is not None:
+            names.add(node.name)
+    return sorted(names)

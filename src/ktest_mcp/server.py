@@ -42,12 +42,13 @@ from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from .http import http_address, http_app, loopback, read_token
-from .limits import NodeLocks, RateLimit
+from .limits import NodeLocks, RateLimit, probe_nodes
 from .pages import PAGE_TOOL, Pager, Reply
 from .profiles import PROFILES, Profile
 from .stdio import run_stdio
-from .tools.common import ToolContext, tool_names
-from .tools.probe import ProbeTools, probe_nodes
+from .tools import ToolContext
+from .tools.probe import ProbeTools
+from .utils import tool_names
 
 INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a site. Start with nodes.
 - Services, their state and their start order: node_units (the times are seconds since the boot).

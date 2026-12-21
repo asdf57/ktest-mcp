@@ -1,7 +1,7 @@
 """The rules of the probe tools. A probe sends test packets: only the profile diagnose has it.
 
-- No file in tools/ except probe.py sends a probe or a DNS query: the profile read has no probe.
-  A new file in tools/ is in the check automatically.
+- No module of the package sends a probe or a DNS query, except the EXEMPT modules: the profile read
+  has no probe. A new module is in the check automatically.
 - Each run() in tools/probe.py is the run() of a probe: x.probe(...).run. No other command runs there."""
 
 import ast
@@ -9,11 +9,18 @@ import pathlib
 import unittest
 
 from ktest_mcp.tools import probe
-from ktest_mcp.tools.common import tool_names
 from ktest_mcp.tools.probe import ProbeTools
+from ktest_mcp.utils import tool_names
 
 SRC = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp"
 TOOLS = SRC / "tools"
+
+# The modules that may name a probe. Each other module of the package is checked.
+EXEMPT = {
+    "tools/probe.py": "the probe toolset: each run() in it must be the run() of a probe (checked below)",
+    "profiles.py": "puts ProbeTools in the profile diagnose",
+    "server.py": "holds the names of the probe tools, for the locks of the nodes",
+}
 
 
 def probe_uses(source: str) -> list[int]:
@@ -42,11 +49,16 @@ def runs_that_are_not_probes(source: str) -> list[int]:
 
 
 class NoProbeTest(unittest.TestCase):
-    def test_no_tool_file_but_probe_py_sends_a_probe(self) -> None:
-        paths = [p for p in sorted(TOOLS.rglob("*.py")) if p.name != "probe.py"]
-        self.assertIn("read.py", [p.name for p in paths])
+    def test_no_module_but_the_exempt_ones_sends_a_probe(self) -> None:
+        paths = [p for p in sorted(SRC.rglob("*.py")) if str(p.relative_to(SRC)) not in EXEMPT]
+        self.assertIn("tools/read.py", [str(p.relative_to(SRC)) for p in paths])
         for path in paths:
-            self.assertEqual(probe_uses(path.read_text(encoding="utf-8")), [], path.name)
+            source = path.read_text(encoding="utf-8")
+            self.assertEqual(probe_uses(source), [], str(path.relative_to(SRC)))
+
+    def test_each_exempt_module_exists(self) -> None:
+        for name in EXEMPT:
+            self.assertTrue((SRC / name).is_file(), name)
 
     def test_probe_py_runs_only_probes(self) -> None:
         source = (TOOLS / "probe.py").read_text(encoding="utf-8")
