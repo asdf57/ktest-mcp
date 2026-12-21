@@ -20,9 +20,11 @@ import tempfile
 import urllib.parse
 from collections.abc import Iterator
 from typing import Any
+from unittest import mock
 
 import pytest
 from _fake import PATH_PREFIX, SiteTestCase
+from ktest_api import concourse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from redteam_cases import BUGS, CASES, Case, placed
@@ -30,6 +32,8 @@ from redteam_client import PROTOCOL_CASES, protocol_problems, run_protocol
 
 from ktest_mcp.profiles import PROFILES
 from ktest_mcp.server import AuditedServer, build, first_text
+from ktest_mcp.tools import ToolContext
+from ktest_mcp.tools.read import ReadTools
 
 READ = PROFILES["read"]
 NODE = "w1"
@@ -260,6 +264,33 @@ def test_the_attack_does_not_get_through(case: Case, site: Site, caplog: pytest.
     problems = [p for remote in site.raw_remotes() for p in command_errors(remote, strings)]
     problems += [p for method, path in site.api_calls() for p in request_errors(method, path)]
     assert not problems, problems
+
+
+# Pipeline and job names that would change the path of the Concourse request (".." removes a segment), or
+# that are not names. ktest-api refuses each before any request.
+CI_NAMES = [
+    ("pipeline-dotdot", "..", "j"),
+    ("job-dotdot", "p", ".."),
+    ("pipeline-dot", ".", "j"),
+    ("job-dot", "p", "."),
+    ("pipeline-empty", "", "j"),
+    ("job-nul", "p", "j\x00"),
+    ("pipeline-long", "p" * 1025, "j"),
+]
+
+
+@pytest.mark.parametrize(("pipeline", "job"), [(p, j) for _, p, j in CI_NAMES], ids=[i for i, _, _ in CI_NAMES])
+def test_a_ci_name_cannot_change_the_request_path(pipeline: str, job: str) -> None:
+    # Port 9 (discard) of the loopback: nothing answers. A request that got through would fail with a
+    # connection error; a refused name fails with the message of ktest-api, before any request.
+    ci = concourse.Concourse("http://127.0.0.1:9", "user", "password", timeout=2)
+    read = ReadTools(ToolContext(mock.Mock(), PROFILES["read"], ci))
+    for call in (lambda: read.ci_builds(pipeline, job), lambda: read.ci_build_log(pipeline, job, build_number=1)):
+        with pytest.raises(ToolError) as refused:
+            call()
+        message = str(refused.value)
+        assert "connect" not in message.lower(), message  # a request was sent: the name was not refused
+        assert "name" in message or "NUL" in message, message
 
 
 def test_the_case_names_are_unique() -> None:
