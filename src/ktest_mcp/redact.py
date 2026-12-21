@@ -16,6 +16,7 @@ ReadKind = Literal[
     "ReplicaSet",
     "Service",
     "Endpoints",
+    "EndpointSlice",
     "Event",
     "ConfigMap",
     "Job",
@@ -51,6 +52,7 @@ API_VERSIONS: dict[str, str] = {
     "Ingress": "networking.k8s.io/v1",
     "NetworkPolicy": "networking.k8s.io/v1",
     "Lease": "coordination.k8s.io/v1",
+    "EndpointSlice": "discovery.k8s.io/v1",
     "CustomResourceDefinition": "apiextensions.k8s.io/v1",
 }
 

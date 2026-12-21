@@ -16,9 +16,22 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ktest_api import Device, Error, Event, Interface, JSONError, K8sNode, Node, Platform, Table, concourse
+from ktest_api import (
+    Device,
+    Error,
+    Event,
+    Interface,
+    JSONError,
+    K8sNode,
+    Node,
+    NodeUsage,
+    Platform,
+    ServiceEndpoints,
+    Table,
+    concourse,
+)
 
-from .redact import ReadKind, api_version, redact
+from .redact import LAST_APPLIED, ReadKind, api_version, redact
 
 if TYPE_CHECKING:
     from .profiles import Profile  # profiles.py imports this module for the tool classes
@@ -91,6 +104,71 @@ def bound(arg: int | None, ceiling: int, name: str) -> int:
     if arg is not None and arg < 1:
         raise ToolError(f"{name} must be 1 or more")
     return min(arg or ceiling, ceiling)
+
+
+def literal(text: str | None, chars: int, name: str) -> str | None:
+    """Check a free-text argument of the agent: at most `chars` characters.
+
+    Returns:
+        The text as it is, or None for None.
+
+    Raises:
+        ToolError: the text is longer than chars."""
+    if text is not None and len(text) > chars:
+        raise ToolError(f"{name} must have at most {chars} characters")
+    return text
+
+
+# The suffixes of a Kubernetes quantity, and their factors.
+QUANTITY_SUFFIXES = {
+    "Ki": 2**10,
+    "Mi": 2**20,
+    "Gi": 2**30,
+    "Ti": 2**40,
+    "Pi": 2**50,
+    "Ei": 2**60,
+    "n": 1e-9,
+    "u": 1e-6,
+    "m": 1e-3,
+    "": 1,
+    "k": 1e3,
+    "M": 1e6,
+    "G": 1e9,
+    "T": 1e12,
+    "P": 1e15,
+    "E": 1e18,
+}
+QUANTITY = re.compile(r"([0-9.]+(?:[eE][+-]?[0-9]+)?)(Ki|Mi|Gi|Ti|Pi|Ei|n|u|m|k|M|G|T|P|E|)")
+
+
+def quantity(text: str | None) -> float | None:
+    """Read a Kubernetes quantity, for example "4", "3800m", "16318472Ki" or "2Gi".
+
+    Returns:
+        The value as a number (cores or bytes), or None if the text is None or not a quantity.
+
+    Raises:
+        Nothing."""
+    match = QUANTITY.fullmatch(text or "")
+    if match is None:
+        return None
+    try:
+        return float(match.group(1)) * QUANTITY_SUFFIXES[match.group(2)]
+    except ValueError:
+        return None
+
+
+def percent(used: float | None, total: float | None) -> int | None:
+    """The part of total that used is, in percent.
+
+    Returns:
+        The rounded percent, or None if a value is None or total is 0.
+
+    Raises:
+        Nothing."""
+    if used is None or not total:
+        return None
+    return round(100 * used / total)
 
 
 def file_text(node: Node, path: str, max_bytes: int) -> str | None:
@@ -420,6 +498,107 @@ class ReadTools:
         found = ask(self._node(node).cri.containers, state=state)
         return {"items": as_dicts([c for c in found if pod in (None, c.pod_name) and name in (None, c.name)])}
 
+    def node_images(self, node: str, name: str | None = None) -> dict[str, Any]:
+        """The container images of the container runtime on a node (crictl images): the ID, the tags, the
+        digests, the size in bytes and pinned (null if crictl does not show it). name: only the images with a
+        tag or a digest that contains this text (literal, at most the text_arg_chars of the profile).
+        Filters: name.
+
+        Returns:
+            items: the images. They are empty if none matches.
+
+        Raises:
+            ToolError: the node is not in the site; name is too long. A failure of ktest-api (SSH, a command,
+                the time) also gives a ToolError with its message."""
+        literal(name, self.profile.bounds.text_arg_chars, "name")
+        found = ask(self._node(node).cri.images)
+        return {"items": as_dicts([i for i in found if name is None or any(name in t for t in i.tags + i.digests)])}
+
+    def node_sandboxes(self, node: str, namespace: str | None = None, state: str | None = None) -> dict[str, Any]:
+        """The pod sandboxes of the container runtime on a node (crictl pods), oldest first: the ID, the pod, the
+        namespace, the state (ready or notready), the attempt, the labels and the annotations. created is seconds
+        since the boot. It works also when the API server is down. The tool removes the annotation
+        kubectl.kubernetes.io/last-applied-configuration: it can hold a secret.
+        Filters: namespace, state.
+
+        Returns:
+            items: the sandboxes. They are empty if none matches.
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time) also
+                gives a ToolError with its message."""
+        found = ask(self._node(node).cri.sandboxes, namespace=namespace, state=state)
+        return {"items": [sandbox_row(plain(s)) for s in found]}
+
+    def node_unit(self, node: str, name: str) -> dict[str, Any] | None:
+        """The state of one systemd unit of a node now: the load state, the active state and the sub state, the
+        result, the restarts, the main pid, the exit of the last main process (exec_main_code: 1 exited, 2
+        killed, 3 dumped; exec_main_status: the exit code or the signal) and the unit file. The times are
+        seconds since the boot. "kubelet" is the unit kubelet.service. systemctl runs as the SSH user and
+        sends a fixed list of properties: never the Environment.
+
+        Returns:
+            The unit, or null if systemd has no such unit.
+
+        Raises:
+            ToolError: the node is not in the site; the name is not one unit name (a glob is refused). A
+                failure of ktest-api (SSH, a command, the time) also gives a ToolError with its message."""
+        found = ask(self._node(node).systemd.unit, name)
+        return plain(found) if found is not None else None
+
+    def node_conntrack(self, node: str) -> dict[str, Any] | None:
+        """The connection tracking table of a node (the host network namespace): count and max (the entries
+        now and the most entries), and the counters of the kernel since the boot, summed over the CPUs: found,
+        invalid, insert_failed, drop (a full table), early_drop, search_restart. A counter is null if the
+        kernel does not count it. used_percent is count of max.
+
+        Returns:
+            The table, or null if the module nf_conntrack is not loaded.
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time) also
+                gives a ToolError with its message."""
+        found = ask(self._node(node).conntrack)
+        if found is None:
+            return None
+        return dict(plain(found), used_percent=percent(found.count, found.max))
+
+    def node_modules(self, node: str, name: str | None = None) -> dict[str, Any]:
+        """The loaded kernel modules of a node: the name, the size in bytes, the modules that use it (used_by)
+        and the state. name: only the modules whose name contains this text (literal, at most the
+        text_arg_chars of the profile).
+        Filters: name.
+
+        Returns:
+            items: the modules. They are empty if none matches.
+
+        Raises:
+            ToolError: the node is not in the site; name is too long. A failure of ktest-api (SSH, a command,
+                the time) also gives a ToolError with its message."""
+        literal(name, self.profile.bounds.text_arg_chars, "name")
+        found = ask(self._node(node).kernel_modules)
+        return {"items": as_dicts([m for m in found if name is None or name in m.name])}
+
+    def node_sysctls(self, node: str, names: list[str]) -> dict[str, Any]:
+        """The values of sysctls of a node (the host network namespace), as `sysctl -n` shows them. A name is
+        "net.ipv4.ip_forward", or "net/ipv4/conf/eth0.100/rp_filter" for an interface name with a dot. At most
+        the sysctl_names of the profile. The tool reads as the SSH user: a sysctl that only root can read is
+        an error.
+
+        Returns:
+            items: the name and the value of each name, in the order of names. value is null if the kernel has
+            no such sysctl.
+
+        Raises:
+            ToolError: the node is not in the site; there are no names or too many; a name has a wrong form;
+                the node refuses a read (a sysctl that only root can read), or a name is a group of sysctls.
+                A failure of ktest-api (SSH, a command, the time) also gives a ToolError with its message."""
+        most = self.profile.bounds.sysctl_names
+        if not 1 <= len(names) <= most:
+            raise ToolError(f"names must have 1 to {most} names")
+        found = ask(self._node(node).sysctl, names)
+        return {"items": [{"name": n, "value": found.get(n)} for n in names]}
+
     def node_interfaces(self, node: str) -> dict[str, Any]:
         """The network interfaces of a node: the name, the kind, the MTU, up or down, the addresses.
 
@@ -725,6 +904,83 @@ class ReadTools:
         pods = ask(self.api.k8s.pods, namespace=namespace, selector=selector, node=node, limit=size, raw=include_raw)
         return {"truncated": pods.truncated, "items": [api_row(plain(p), p.raw) for p in pods]}
 
+    def k8s_service_endpoints(self, namespace: str, name: str) -> dict[str, Any] | None:
+        """A Service and its endpoints, from its EndpointSlices: the type, the cluster IP, the ports (name
+        port/protocol->target port, and :node port), the selector, and one item for each address with its
+        conditions (ready, serving, terminating), its node, its pod and its ports. A Service with no ready
+        endpoint does not answer.
+
+        Returns:
+            namespace, name, type, cluster_ip, ports, selector, and items: the endpoints. null if the Service
+            does not exist. The items are empty if the Service has no endpoints.
+
+        Raises:
+            ToolError: a name has a wrong form; the API refuses the call. A failure of ktest-api (the API, the
+                time) also gives a ToolError with its message."""
+        found = ask(self.api.k8s.service_endpoints, namespace, name)
+        return service_row(found) if found is not None else None
+
+    def k8s_top_nodes(self) -> dict[str, Any]:
+        """The CPU and the memory that each node uses now, as `kubectl top nodes`: cpu_cores, memory_bytes (the
+        working set), and cpu_percent and memory_percent of the allocatable values of the node. The kubelet
+        measures the values; the cluster needs no metrics-server. The API sends the first list_items nodes of
+        the profile. A node whose kubelet does not answer has error, and null values.
+
+        Returns:
+            truncated (true if the API has more nodes) and items: one row for each node.
+
+        Raises:
+            ToolError: the API refuses the list of the nodes. A failure of ktest-api (the API, the time) also
+                gives a ToolError with its message."""
+        nodes = ask(self.api.k8s.nodes, limit=self.profile.bounds.list_items)
+        return {"truncated": nodes.truncated, "items": [top_node_row(self.api, n) for n in nodes]}
+
+    def k8s_top_pods(
+        self, node: str | None = None, namespace: str | None = None, limit: int | None = None
+    ) -> dict[str, Any]:
+        """The pods that use the most CPU now, as `kubectl top pods`, busiest first: the node, the namespace,
+        the name, cpu_cores, memory_bytes (the working set) and the containers. The kubelet measures the
+        values; the cluster needs no metrics-server. node: only the pods of that node (the Kubernetes name).
+        namespace: only the pods of that namespace. limit: the first `limit` pods. Bound: the list_items of
+        the profile; a larger value or no value gives it.
+        Filters: node, namespace, limit.
+
+        Returns:
+            truncated (true if there are more pods, or the API has more nodes); failed_nodes: the nodes whose
+            kubelet did not answer, with the cause, or null; items: the pods. They are empty if none matches.
+
+        Raises:
+            ToolError: limit is less than 1; the node is not in the API; a name has a wrong form; the API
+                refuses the call. A failure of ktest-api (the API, the time) also gives a ToolError with its
+                message."""
+        size = bound(limit, self.profile.bounds.list_items, "limit")
+        if node is not None:
+            names, more = [node], False
+        else:
+            nodes = ask(self.api.k8s.nodes, limit=self.profile.bounds.list_items)
+            names, more = [n.name for n in nodes], nodes.truncated
+        rows: list[dict[str, Any]] = []
+        failed: list[str] = []
+        for name in names:
+            try:
+                usage = self.api.k8s.usage(name)
+            except Error as e:
+                if node is not None:
+                    raise ToolError(str(e)) from e
+                failed.append(f"{name}: {e}")
+                continue
+            if usage is None:
+                if node is not None:
+                    raise ToolError(f"no node {node!r} in the API")
+                continue
+            rows += [{"node": usage.node, **plain(p)} for p in usage.pods if namespace in (None, p.namespace)]
+        rows.sort(key=lambda r: r["cpu_cores"] or 0.0, reverse=True)
+        return {
+            "truncated": more or len(rows) > size,
+            "failed_nodes": "; ".join(failed) or None,
+            "items": rows[:size],
+        }
+
     def ci_build_log(
         self,
         pipeline: str,
@@ -818,6 +1074,71 @@ def device_row(device: Device, interfaces: dict[str, Interface]) -> dict[str, An
     return dict(plain(device), interfaces=rows)
 
 
+def sandbox_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Remove the annotation kubectl.kubernetes.io/last-applied-configuration from a sandbox row: the pod
+    annotations of the runtime have it, and it can hold an env value.
+
+    Returns:
+        The row, with the other annotations.
+
+    Raises:
+        Nothing."""
+    annotations = {k: v for k, v in row.get("annotations", {}).items() if k != LAST_APPLIED}
+    return dict(row, annotations=annotations)
+
+
+def service_row(found: ServiceEndpoints) -> dict[str, Any]:
+    """Get the fields of a Service and its endpoints as a paged answer: scalar context fields and items.
+
+    Returns:
+        namespace, name, type, cluster_ip, ports (text: "name port/protocol->target, ...", with ":node port"),
+        selector (text: "key=value,..."), and items: the endpoints.
+
+    Raises:
+        Nothing."""
+    ports = ", ".join(
+        f"{p.name + ' ' if p.name else ''}{p.port}/{p.protocol}->{p.target_port}"
+        + (f":{p.node_port}" if p.node_port is not None else "")
+        for p in found.ports
+    )
+    return {
+        "namespace": found.namespace,
+        "name": found.name,
+        "type": found.type,
+        "cluster_ip": found.cluster_ip,
+        "ports": ports,
+        "selector": ",".join(f"{k}={v}" for k, v in found.selector.items()),
+        "items": as_dicts(found.endpoints),
+    }
+
+
+def top_node_row(api: Platform, n: K8sNode) -> dict[str, Any]:
+    """Get the use of the CPU and the memory of a node, and its percent of the allocatable values.
+
+    Returns:
+        node, cpu_cores, memory_bytes, cpu_percent and memory_percent. If the kubelet does not answer, or the
+        node is gone from the API: the values are null, and error tells the cause.
+
+    Raises:
+        Nothing: a ktest_api.Error of the node goes into error."""
+    try:
+        usage: NodeUsage | None = api.k8s.usage(n.name)
+    except Error as e:
+        usage, error = None, str(e)
+    else:
+        error = None if usage is not None else "the node is not in the API now"
+    cpu = usage.cpu_cores if usage is not None else None
+    memory = usage.memory_bytes if usage is not None else None
+    row: dict[str, Any] = {
+        "node": n.name,
+        "cpu_cores": round(cpu, 3) if cpu is not None else None,
+        "memory_bytes": memory,
+        "cpu_percent": percent(cpu, quantity(n.allocatable.get("cpu"))),
+        "memory_percent": percent(memory, quantity(n.allocatable.get("memory"))),
+    }
+    return dict(row, error=error) if error else row
+
+
 def api_row(row: dict[str, Any], raw: dict[str, Any] | None) -> dict[str, Any]:
     """Add the API object of a row as raw, with the values removed as in k8s_get.
 
@@ -883,7 +1204,12 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
 - Network: node_interfaces, node_link (one interface, VXLAN settings), node_routes, node_route_rules, node_sockets,
   node_neighbors, node_fdb (VXLAN and bridge FDB), node_iptables_chains, then node_iptables for the rules of a chain. NICs, drivers and firmware: node_devices.
 - The host: node_facts (OS, kernel, CPUs, memory, uptime, clock sync).
-- Containers without the API: node_containers, node_container_logs (the ID of node_containers).
+- Containers without the API: node_containers, node_container_logs (the ID of node_containers), node_sandboxes,
+  node_images.
+- Resource use: k8s_top_nodes and k8s_top_pods (from the kubelet, no metrics-server needed).
+- A Service and its endpoints: k8s_service_endpoints.
+- One systemd unit: node_unit. The kernel: node_conntrack (a full table drops packets), node_modules,
+  node_sysctls (the values of sysctls; node_file also reads one).
 - Probes (only in the profile diagnose): pod_probe (reachability, loss, round trip, MTU) and pod_path (the
   interface out and the interfaces where the packets arrive) between two pods.
 - Objects: k8s_pods, k8s_get, k8s_list (a fixed list of kinds, no Secrets; env values and ConfigMap data are

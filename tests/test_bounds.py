@@ -98,6 +98,8 @@ API_CASES: dict[str, tuple[dict[str, Any], str]] = {
     "k8s_pods": ({"limit": HUGE}, f"limit={READ.bounds.list_items}"),
     "k8s_nodes": ({"limit": HUGE}, f"limit={READ.bounds.list_items}"),
     "k8s_events": ({"limit": HUGE}, f"limit={READ.bounds.list_items}"),
+    "k8s_top_nodes": ({}, f"limit={READ.bounds.list_items}"),
+    "k8s_top_pods": ({"limit": HUGE}, f"limit={READ.bounds.list_items}"),
     "k8s_logs": (
         {"namespace": "ns", "pod": "p", "tail": HUGE},
         f"tailLines={READ.bounds.log_lines}&limitBytes={READ.bounds.log_bytes + 1}",

@@ -10,7 +10,11 @@ It answers some reads:
 - two /proc files, the clock (date and /proc/uptime), `ip -j -d addr show` (eth0), and openssl (no
   certificate).
 - the commands of node.facts() (timesyncd does not run), and the commands of a probe from the pod env/p:
-  its sandbox (crictl pods, inspectp), ip route get and ping. nsenter runs the command after "--"."""
+  its sandbox (crictl pods, inspectp), ip route get and ping. nsenter runs the command after "--".
+- `grep -H ^ -- <files>`: the files of connection tracking and the sysctl ip_forward; another file is missing.
+- `cat /proc/modules`, `crictl images`, and `systemctl show` of one unit (the unit nosuch is not found).
+
+The fake API also has the stats summary of w1, and the Service ns/svc with one EndpointSlice."""
 
 import http.server
 import json
@@ -30,7 +34,59 @@ from ktest_api._ssh import PATH_PREFIX
 from ktest_mcp.profiles import PROFILES
 
 # The Kubernetes node of the fake cluster. It matches the inventory host w1 by its address.
-NODE = {"metadata": {"name": "w1"}, "status": {"addresses": [{"type": "InternalIP", "address": "10.0.0.1"}]}}
+NODE = {
+    "metadata": {"name": "w1"},
+    "status": {
+        "addresses": [{"type": "InternalIP", "address": "10.0.0.1"}],
+        "allocatable": {"cpu": "2", "memory": "2Gi"},
+    },
+}
+
+# The stats summary of the kubelet of w1, at /api/v1/nodes/w1/proxy/stats/summary.
+STATS = {
+    "node": {
+        "nodeName": "w1",
+        "cpu": {"usageNanoCores": 500000000},
+        "memory": {"workingSetBytes": 1073741824},
+        "fs": {"usedBytes": 10, "capacityBytes": 100},
+        "network": {"interfaces": [{"name": "eth0", "rxBytes": 1, "txBytes": 2}]},
+    },
+    "pods": [
+        {
+            "podRef": {"name": "p", "namespace": "env"},
+            "cpu": {"usageNanoCores": 1000000},
+            "memory": {"workingSetBytes": 2048},
+            "containers": [{"name": "c", "cpu": {"usageNanoCores": 1000000}, "memory": {"workingSetBytes": 2048}}],
+        },
+        {"podRef": {"name": "q", "namespace": "kube-system"}, "cpu": {"usageNanoCores": 3000000}},
+    ],
+}
+
+# The Service ns/svc, and its EndpointSlice with one ready and one terminating endpoint.
+SERVICE = {
+    "kind": "Service",
+    "metadata": {"name": "svc", "namespace": "ns"},
+    "spec": {
+        "type": "NodePort",
+        "clusterIP": "10.96.0.5",
+        "selector": {"app": "web"},
+        "ports": [{"name": "http", "protocol": "TCP", "port": 80, "targetPort": 8080, "nodePort": 30080}],
+    },
+}
+SLICE = {
+    "metadata": {"name": "svc-x", "namespace": "ns", "labels": {"kubernetes.io/service-name": "svc"}},
+    "ports": [{"name": "http", "protocol": "TCP", "port": 8080}],
+    "endpoints": [
+        {"addresses": ["10.244.0.5"], "conditions": {"ready": True}, "nodeName": "w1",
+         "targetRef": {"kind": "Pod", "name": "p"}},
+        {"addresses": ["10.244.0.6"], "conditions": {"ready": False, "terminating": True}, "nodeName": "w1"},
+    ],
+}  # fmt: skip
+DISCOVERY = {
+    "kind": "APIResourceList",
+    "groupVersion": "discovery.k8s.io/v1",
+    "resources": [{"name": "endpointslices", "kind": "EndpointSlice", "namespaced": True, "verbs": ["get", "list"]}],
+}
 
 RESOURCES = {
     "kind": "APIResourceList",
@@ -40,6 +96,7 @@ RESOURCES = {
         {"name": "pods", "kind": "Pod", "namespaced": True, "verbs": ["get", "list"]},
         {"name": "events", "kind": "Event", "namespaced": True, "verbs": ["list"]},
         {"name": "configmaps", "kind": "ConfigMap", "namespaced": True, "verbs": ["get", "list"]},
+        {"name": "services", "kind": "Service", "namespaced": True, "verbs": ["get", "list"]},
     ],
 }
 APPS = {
@@ -91,6 +148,12 @@ if words[:1] == ["nsenter"]:
 GREP = "/etc/os-release:NAME=Debian\\n/proc/meminfo:MemTotal: 2048 kB\\n/proc/stat:btime 1000\\n/proc/uptime:10.0 20.0\\n"
 SANDBOX = {"id": "sb1", "metadata": {"name": "p", "namespace": "env", "uid": "u1"}, "state": "SANDBOX_READY"}
 PING = "3 packets transmitted, 3 received, 0% packet loss\\nrtt min/avg/max/mdev = 0.1/0.2/0.3/0.1 ms\\n"
+PROC = {
+    "/proc/sys/net/netfilter/nf_conntrack_count": "5",
+    "/proc/sys/net/netfilter/nf_conntrack_max": "100",
+    "/proc/net/stat/nf_conntrack": "entries drop early_drop\\n00000005 00000001 00000000\\n00000005 00000002 00000000",
+    "/proc/sys/net/ipv4/ip_forward": "1",
+}
 CAT = {"/proc/meminfo": "MemTotal:  2048 kB\\n", "/proc/loadavg": "0.1 0.2 0.3 1/2 3\\n"}
 LINKS = {
     "/sys/class/net/eth0/device/config": "/sys/devices/pci0000:00/0000:00:1f.6/config",
@@ -114,8 +177,25 @@ elif words == ["ip", "-j", "-d", "addr", "show"]:
                        "addr_info": [{"family": "inet", "local": "10.0.0.1", "prefixlen": 24}]}]))
 elif words == ["uname", "-n", "-r", "-m"]:
     print("w1 6.1.0 x86_64")
+elif words[:4] == ["grep", "-H", "^", "--"]:
+    missing = [f for f in words[4:] if f not in PROC]
+    print("".join(f"{f}:{line}\\n" for f in words[4:] if f in PROC for line in PROC[f].splitlines()), end="")
+    for f in missing:
+        print(f"grep: {f}: No such file or directory", file=sys.stderr)
+    sys.exit(2 if missing else 0)
 elif words[:2] == ["grep", "-H"]:
     print(GREP, end="")
+elif words == ["cat", "/proc/modules"]:
+    print("overlay 151552 0 - Live 0x0\\nnf_conntrack 172032 1 nf_nat, Live 0x0\\nnf_nat 49152 0 - Live 0x0")
+elif words == ["crictl", "images", "-o", "json"]:
+    print(json.dumps({"images": [{"id": "sha256:aa", "repoTags": ["registry.k8s.io/pause:3.9"], "repoDigests": [],
+                                  "size": "1000"}]}))
+elif words[:3] == ["systemctl", "show", "-p"] and words[-2] == "--" and words[-1] != "--":
+    name = words[-1] if "." in words[-1] else words[-1] + ".service"
+    if name == "nosuch.service":
+        print("Id=nosuch.service\\nLoadState=not-found\\nActiveState=inactive")
+    else:
+        print(f"Id={name}\\nLoadState=loaded\\nActiveState=active\\nSubState=running\\nMainPID=42\\nNRestarts=1")
 elif words == ["lscpu", "-J"]:
     print(json.dumps({"lscpu": [{"field": "CPU(s):", "data": "2"}, {"field": "Model name:", "data": "fake"}]}))
 elif words == ["timedatectl", "show"]:
@@ -165,6 +245,17 @@ class _API(http.server.BaseHTTPRequestHandler):
             body = APPS
         elif path == "/api/v1/namespaces/ns/configmaps/cm":
             body = CONFIG_MAP
+        elif path == "/apis/discovery.k8s.io/v1":
+            body = DISCOVERY
+        elif path == "/api/v1/nodes/w1/proxy/stats/summary":
+            body = STATS
+        elif path == "/api/v1/namespaces/ns/services/svc":
+            body = SERVICE
+        elif path == "/apis/discovery.k8s.io/v1/namespaces/ns/endpointslices":
+            body = {"kind": "EndpointSliceList", "items": [SLICE]}
+        elif path.startswith("/api/v1/nodes/") or path.startswith("/api/v1/namespaces/ns/services/"):
+            self.reply(404, {"kind": "Status", "reason": "NotFound", "message": "not found", "code": 404})
+            return
         elif path == "/api/v1/nodes":
             body = {"kind": "NodeList", "items": [NODE]}
         elif path == "/api/v1/namespaces/env/pods":

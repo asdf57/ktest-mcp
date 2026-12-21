@@ -161,6 +161,7 @@ The two profiles have the same limits and the same bounds.
 | `bounds.log_bytes` | 1 MiB | 1 MiB |
 | `bounds.ci_log_bytes` | 200 MB (200000000) | 200 MB (200000000) |
 | `bounds.text_arg_chars` | 200 | 200 |
+| `bounds.sysctl_names` | 50 | 50 |
 | `bounds.page_bytes` | 20000 | 20000 |
 | `bounds.object_bytes` | 60000 | 60000 |
 | `bounds.cache_bytes` | 32 MiB (33554432) | 32 MiB (33554432) |
@@ -169,6 +170,7 @@ The two profiles have the same limits and the same bounds.
 With `read_only`, each write action of ktest-api raises `Refused` before anything goes out.
 The Kubernetes client also refuses each request that is not a GET.
 It also refuses a GET of `exec`, `attach`, `portforward` and `proxy`.
+It allows one proxy request: the stats summary of the kubelet of a node (`k8s_top_nodes`, `k8s_top_pods`).
 
 ### The allowed file paths
 
@@ -280,10 +282,16 @@ The tools give the bound to ktest-api as a size parameter, so less data comes fr
 | `node_resources` | - | `file_bytes` (each file) | - |
 | `node_container_logs` | `tail` | `log_lines`, and `log_bytes` for the bytes | `container` |
 | `node_containers` | - | - | `state`, `pod`, `name` |
+| `node_sandboxes` | - | - | `namespace`, `state` |
+| `node_images` | - | - | `name` |
+| `node_modules` | - | - | `name` |
+| `node_sysctls` | - | `sysctl_names` (the count of names) | `names` |
 | `k8s_list` | `limit` | `list_items` | `kind`, `namespace`, `all_namespaces`, `label_selector`, `field_selector` |
 | `k8s_events` | `limit` | `list_items` | `namespace`, `object_name`, `warnings_only` |
 | `k8s_nodes` | `limit` | `list_items` | - |
 | `k8s_pods` | `limit` | `list_items` | `namespace`, `selector`, `node` |
+| `k8s_top_nodes` | - | `list_items` (the nodes) | - |
+| `k8s_top_pods` | `limit` | `list_items` (the nodes, and the pods) | `node`, `namespace` |
 | `k8s_logs` | `tail` | `log_lines`, and `log_bytes` for the bytes | `container`, `previous` |
 | `ci_build_log` | `tail` | `log_lines`, and `ci_log_bytes` for the bytes that it reads | `attempt`, `start`, `match` |
 
@@ -295,7 +303,8 @@ Other arguments select a part of the answer:
 
 The other tools give small answers. They have no size argument.
 
-`text_arg_chars` bounds each free-text argument: `text` of `node_journal` and `name` of `node_processes`.
+`text_arg_chars` bounds each free-text argument: `text` of `node_journal`, and `name` of `node_processes`,
+`node_images` and `node_modules`.
 A longer value is an error.
 
 ### The rate limit
@@ -505,6 +514,7 @@ The profile `diagnose` has the read tools and the probe tools.
 - `node_processes`: the processes and their states.
 - `node_packages`: the dpkg packages.
 - `node_units`: the systemd units and their start order.
+- `node_unit`: the state of one systemd unit: active or not, the result, the restarts, the main pid and its exit.
 - `node_facts`: the hostname, the OS, the kernel, the CPUs, the memory, the uptime, and the sync and the offset of the clock.
 - `node_devices`: the NICs: the devices behind the interfaces, their drivers and their firmware (ethtool -i).
 - `node_interfaces`: the network interfaces.
@@ -518,6 +528,11 @@ The profile `diagnose` has the read tools and the probe tools.
 - `node_iptables`: the rules of one iptables chain.
 - `node_containers`: the containers of the container runtime.
 - `node_container_logs`: the log of a container from the container runtime (crictl), also when the API server is down.
+- `node_sandboxes`: the pod sandboxes of the container runtime (crictl pods).
+- `node_images`: the container images of the container runtime (crictl images).
+- `node_conntrack`: the connection tracking table: the count, the most entries, and the drop counters of the kernel.
+- `node_modules`: the loaded kernel modules.
+- `node_sysctls`: the values of some sysctls, for example `net.ipv4.ip_forward`.
 
 ### In the cluster
 
@@ -525,10 +540,16 @@ The profile `diagnose` has the read tools and the probe tools.
 - `k8s_events`: the events.
 - `k8s_pods`: the pods.
 - `k8s_logs`: the log of a container. It can also be the log before the last restart.
+- `k8s_top_nodes`: the CPU and the memory that each node uses, and their percent of the allocatable values.
+- `k8s_top_pods`: the pods that use the most CPU, with their memory.
+- `k8s_service_endpoints`: a Service and its endpoints, with their conditions, nodes and pods.
 - `k8s_get`, `k8s_list`: the objects of a fixed list of kinds.
 
+`k8s_top_nodes` and `k8s_top_pods` read the stats summary of the kubelet of each node through the API server.
+The cluster needs no metrics-server.
+
 The kinds of `k8s_get` and `k8s_list`:
-Pod, Node, Namespace, Deployment, DaemonSet, StatefulSet, ReplicaSet, Service, Endpoints, Event, ConfigMap,
+Pod, Node, Namespace, Deployment, DaemonSet, StatefulSet, ReplicaSet, Service, Endpoints, EndpointSlice, Event, ConfigMap,
 Job, CronJob, PersistentVolume, PersistentVolumeClaim, StorageClass, Ingress, NetworkPolicy, ServiceAccount,
 Lease and CustomResourceDefinition.
 
@@ -602,7 +623,13 @@ A test calls each tool through the server and checks this contract.
 |------|--------|
 | `nodes`, `node_processes`, `node_packages`, `node_journal_boots`, `node_filesystems`, `node_certificates` | `{items}` |
 | `node_containers`, `node_interfaces`, `node_neighbors`, `node_sockets`, `node_routes`, `node_route_rules` | `{items}` |
-| `node_devices`, `node_units` | `{items}` |
+| `node_devices`, `node_units`, `node_sandboxes`, `node_images`, `node_modules` | `{items}` |
+| `node_sysctls` | `{items: [{name, value}]}`; `value` is `null` if the kernel has no such sysctl |
+| `node_unit` | the unit, or `null` if systemd has no such unit |
+| `node_conntrack` | the table, or `null` if the module `nf_conntrack` is not loaded |
+| `k8s_service_endpoints` | `{namespace, name, type, cluster_ip, ports, selector, items: endpoints}`, or `null` if the Service does not exist |
+| `k8s_top_nodes` | `{truncated, items: [{node, cpu_cores, memory_bytes, cpu_percent, memory_percent}]}`; a node whose kubelet does not answer has `error` |
+| `k8s_top_pods` | `{truncated, failed_nodes, items: [{node, namespace, name, cpu_cores, memory_bytes, containers}]}`, busiest first |
 | `node_journal`, `node_kernel_problems` | `{tail, items}` |
 | `node_iptables_chains` | `{table, items: [{chain, rule_count}]}` |
 | `node_iptables` | `{table, chain, items: rules}`, or `null` if the table has no such chain |
@@ -790,6 +817,13 @@ See [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.m
 - the `data` and `binaryData` of a ConfigMap (only the keys stay),
 - the `parameters` of a StorageClass (only the keys stay),
 - the annotation `kubectl.kubernetes.io/last-applied-configuration`.
+
+`node_sandboxes` also removes this annotation: the runtime has the annotations of the pod.
+
+`node_sysctls` and `node_unit` read as the SSH user:
+
+- A sysctl that only root can read (for example the key `net.ipv4.tcp_fastopen_key`) is an error.
+- `node_unit` reads a fixed list of properties. `Environment=` is never among them.
 
 ### One call at a time on a node
 

@@ -4,6 +4,7 @@ import asyncio
 import json
 import dataclasses
 import inspect
+import re
 import threading
 import time
 import unittest
@@ -22,11 +23,11 @@ from ktest_api import Error, Event, FileContent, Items, Journal, JSONError, K8sN
 from ktest_mcp.limits import NodeLocks, RateLimit
 from ktest_mcp import profiles
 from ktest_mcp.profiles import PROFILES, Bounds, Profile
-from ktest_mcp.redact import REMOVED, api_version, redact
+from ktest_mcp.redact import LAST_APPLIED, REMOVED, api_version, redact
 from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
 from ktest_mcp.pages import HEADER, PAGE_TOOL
 from ktest_mcp.probe import ProbeTools, probe_nodes
-from ktest_mcp.tools import ReadTools, ask, event_row, node_row, plain, tool_names
+from ktest_mcp.tools import ReadTools, ask, event_row, node_row, plain, quantity, sandbox_row, tool_names
 
 READ_NAMES = set(tool_names(ReadTools))
 PROBE_NAMES = set(tool_names(ProbeTools))
@@ -62,6 +63,15 @@ BASE_ARGS: dict[str, dict[str, Any]] = {
     "node_facts": {"node": "w1"},
     "node_devices": {"node": "w1"},
     "node_container_logs": {"node": "w1", "container": "c1"},
+    "node_images": {"node": "w1"},
+    "node_sandboxes": {"node": "w1"},
+    "node_unit": {"node": "w1", "name": "kubelet"},
+    "node_conntrack": {"node": "w1"},
+    "node_modules": {"node": "w1"},
+    "node_sysctls": {"node": "w1", "names": ["net.ipv4.ip_forward"]},
+    "k8s_service_endpoints": {"namespace": "ns", "name": "svc"},
+    "k8s_top_nodes": {},
+    "k8s_top_pods": {},
     "node_units": {"node": "w1"},
     "k8s_get": {"kind": "ConfigMap", "name": "cm", "namespace": "ns"},
     "k8s_list": {"kind": "Pod", "namespace": "ns"},
@@ -151,6 +161,19 @@ COMMANDS: dict[str, list[list[str]]] = {
         ["systemctl", "list-units", "--all", "--plain", "--no-legend", "--no-pager"],
         ["systemctl", "show", "-p", UNIT_FIELDS, "--"],
     ],
+    "node_images": [SUDO + ["crictl", "images", "-o", "json"]],
+    "node_sandboxes": [SUDO + ["crictl", "pods", "-o", "json"], *CLOCK],
+    "node_unit": [["systemctl", "show", "-p", UNIT_FIELDS, "--", "kubelet"]],
+    "node_conntrack": [
+        ["grep", "-H", "^", "--"]
+        + ["/proc/sys/net/netfilter/nf_conntrack_count", "/proc/sys/net/netfilter/nf_conntrack_max"]
+        + ["/proc/net/stat/nf_conntrack"]
+    ],
+    "node_modules": [["cat", "/proc/modules"]],
+    "node_sysctls": [["grep", "-H", "^", "--", "/proc/sys/net/ipv4/ip_forward"]],
+    "k8s_service_endpoints": [],
+    "k8s_top_nodes": [],
+    "k8s_top_pods": [],
     "k8s_get": [],
     "k8s_list": [],
     "k8s_logs": [],
@@ -168,6 +191,15 @@ API_CALLS: dict[str, list[tuple[str, str]]] = {
     "k8s_events": [("GET", "/api/v1/events?limit=5000")],
     "k8s_nodes": [("GET", "/api/v1/nodes?limit=5000")],
     "k8s_pods": [("GET", "/api/v1/pods?limit=5000")],
+    "k8s_service_endpoints": [
+        ("GET", "/api/v1/namespaces/ns/services/svc"),
+        (
+            "GET",
+            "/apis/discovery.k8s.io/v1/namespaces/ns/endpointslices?labelSelector=kubernetes.io/service-name%3Dsvc",
+        ),
+    ],
+    "k8s_top_nodes": [("GET", "/api/v1/nodes?limit=5000"), ("GET", "/api/v1/nodes/w1/proxy/stats/summary")],
+    "k8s_top_pods": [("GET", "/api/v1/nodes?limit=5000"), ("GET", "/api/v1/nodes/w1/proxy/stats/summary")],
 }
 
 # Values that do harm if a shell runs them, if a program takes them as an option, or if a check of
@@ -193,8 +225,10 @@ HOSTILE = [
     "--x",
 ]
 
-# The subresources that run a command or open a connection: no read tool may reach them.
+# The subresources that run a command or open a connection: no read tool may reach them. The one exception is
+# the stats summary of a node (k8s_top_nodes, k8s_top_pods): NODE_STATS.
 STREAMS = ("exec", "attach", "portforward", "proxy")
+NODE_STATS = re.compile(r"/api/v1/nodes/[^/?]+/proxy/stats/summary")
 
 
 def fail() -> None:
@@ -232,8 +266,8 @@ def counted(count: int, read: list[int]) -> Generator[str, None, None]:
 
 
 def hostile_value(param: str, value: str) -> Any:
-    """The value for a parameter: a list for units, a path under /var/log for path, else the value."""
-    if param == "units":
+    """The value for a parameter: a list for units and names, a path under /var/log for path, else the value."""
+    if param in ("units", "names"):
         return [value]
     if param == "path":
         return "/var/log/" + value
@@ -335,6 +369,7 @@ class ProfileTest(unittest.TestCase):
             "log_bytes": 1 << 20,
             "ci_log_bytes": 200_000_000,
             "text_arg_chars": 200,
+            "sysctl_names": 50,
             "page_bytes": 20_000,
             "object_bytes": 60_000,
             "cache_bytes": 33_554_432,
@@ -1050,6 +1085,108 @@ class SiteToolTest(SiteTestCase):
         self.assertEqual(self.remote_argv(), [])
 
 
+class NewReadToolTest(SiteTestCase):
+    """The tools of the resource use, the Service endpoints, the units, the kernel, the images and the sandboxes
+    against the fake site."""
+
+    def test_top_nodes_and_top_pods(self) -> None:
+        read = ReadTools(self.t, READ)
+        nodes = read.k8s_top_nodes()
+        self.assertEqual(
+            nodes["items"],
+            [{"node": "w1", "cpu_cores": 0.5, "memory_bytes": 1 << 30, "cpu_percent": 25, "memory_percent": 50}],
+        )
+        pods = read.k8s_top_pods()
+        self.assertEqual([(p["node"], p["name"]) for p in pods["items"]], [("w1", "q"), ("w1", "p")])
+        self.assertEqual((pods["truncated"], pods["failed_nodes"]), (False, None))
+        self.assertEqual(pods["items"][1]["containers"], [{"name": "c", "cpu_cores": 0.001, "memory_bytes": 2048}])
+        self.assertEqual([p["name"] for p in read.k8s_top_pods(node="w1", namespace="env")["items"]], ["p"])
+        one = read.k8s_top_pods(limit=1)
+        self.assertEqual((len(one["items"]), one["truncated"]), (1, True))
+        with self.assertRaisesRegex(ToolError, "no node 'w9' in the API"):
+            read.k8s_top_pods(node="w9")
+
+    def test_a_node_whose_kubelet_fails_has_an_error(self) -> None:
+        read = ReadTools(self.t, READ)
+        with mock.patch.object(self.t.k8s, "usage", side_effect=Error("w1: 503 the kubelet does not answer")):
+            row = read.k8s_top_nodes()["items"][0]
+            pods = read.k8s_top_pods()
+        self.assertEqual(
+            (row["cpu_cores"], row["cpu_percent"], row["error"]), (None, None, "w1: 503 the kubelet does not answer")
+        )
+        self.assertEqual((pods["items"], pods["failed_nodes"]), ([], "w1: w1: 503 the kubelet does not answer"))
+
+    def test_service_endpoints(self) -> None:
+        read = ReadTools(self.t, READ)
+        found = read.k8s_service_endpoints("ns", "svc")
+        assert found is not None
+        self.assertEqual(
+            {k: v for k, v in found.items() if k != "items"},
+            {
+                "namespace": "ns",
+                "name": "svc",
+                "type": "NodePort",
+                "cluster_ip": "10.96.0.5",
+                "ports": "http 80/TCP->8080:30080",
+                "selector": "app=web",
+            },
+        )
+        self.assertEqual([(e["ip"], e["ready"], e["terminating"], e["pod"]) for e in found["items"]],
+                         [("10.244.0.5", True, False, "p"), ("10.244.0.6", False, True, "")])  # fmt: skip
+        self.assertIsNone(read.k8s_service_endpoints("ns", "nosuch"))
+        with self.assertRaisesRegex(ToolError, "not a Kubernetes Service name"):
+            read.k8s_service_endpoints("ns", "a,b")
+
+    def test_unit_conntrack_modules_and_sysctls(self) -> None:
+        read = ReadTools(self.t, READ)
+        unit = read.node_unit("w1", "kubelet")
+        assert unit is not None
+        self.assertEqual((unit["name"], unit["active_state"], unit["main_pid"], unit["restarts"]), ("kubelet.service",
+            "active", 42, 1))  # fmt: skip
+        self.assertIsNone(read.node_unit("w1", "nosuch"))
+        with self.assertRaisesRegex(ToolError, "glob"):
+            read.node_unit("w1", "kube*")
+        table = read.node_conntrack("w1")
+        assert table is not None
+        self.assertEqual((table["count"], table["max"], table["drop"], table["early_drop"], table["invalid"]), (5, 100,
+            3, 0, None))  # fmt: skip
+        self.assertEqual(table["used_percent"], 5)
+        modules = read.node_modules("w1", name="nf_")
+        self.assertEqual([m["name"] for m in modules["items"]], ["nf_conntrack", "nf_nat"])
+        self.assertEqual(modules["items"][0]["used_by"], ["nf_nat"])
+        sysctls = read.node_sysctls("w1", ["net.ipv4.ip_forward", "net.nosuch"])
+        self.assertEqual(sysctls["items"], [{"name": "net.ipv4.ip_forward", "value": "1"},
+            {"name": "net.nosuch", "value": None}])  # fmt: skip
+        for names in ([], ["net.x"] * (READ.bounds.sysctl_names + 1)):
+            with self.assertRaisesRegex(ToolError, "names must have 1 to 50 names"):
+                read.node_sysctls("w1", names)
+        with self.assertRaisesRegex(ToolError, "not a sysctl name"):
+            read.node_sysctls("w1", ["../../etc/shadow"])
+
+    def test_images_and_sandboxes(self) -> None:
+        read = ReadTools(self.t, READ)
+        self.assertEqual(
+            [i["tags"] for i in read.node_images("w1", name="pause")["items"]], [["registry.k8s.io/pause:3.9"]]
+        )
+        self.assertEqual(read.node_images("w1", name="nginx")["items"], [])
+        with self.assertRaisesRegex(ToolError, "name must have at most"):
+            read.node_images("w1", name="x" * 201)
+        sandboxes = read.node_sandboxes("w1", namespace="env", state="ready")
+        self.assertEqual([(s["name"], s["state"]) for s in sandboxes["items"]], [("p", "ready")])
+        self.assertEqual(read.node_sandboxes("w1", state="notready")["items"], [])
+
+    def test_a_sandbox_has_no_last_applied_annotation(self) -> None:
+        row = {"name": "p", "annotations": {LAST_APPLIED: '{"env": "secret"}', "a": "b"}}
+        self.assertEqual(sandbox_row(row), {"name": "p", "annotations": {"a": "b"}})
+
+    def test_quantities(self) -> None:
+        for text, value in (("4", 4.0), ("3800m", 3.8), ("2Gi", 2.0 * 2**30), ("16318472Ki", 16318472 * 1024.0),
+                            ("1e3", 1000.0), ("1.5k", 1500.0)):  # fmt: skip
+            self.assertAlmostEqual(quantity(text) or 0.0, value, msg=text)
+        for text in (None, "", "x", "4 m", "Gi"):
+            self.assertIsNone(quantity(text), text)
+
+
 class HostileInputTest(SiteTestCase):
     """Each tool gets each HOSTILE value in each parameter, through the MCP server. A tool refuses the
     value, or the value goes to a node only inside one argument of an exact command. No tool sends a
@@ -1093,6 +1230,8 @@ class HostileInputTest(SiteTestCase):
                 reached += 1
         for method, path in self.api_calls():
             self.assertEqual(method, "GET", f"{name}: {path}")
+            if NODE_STATS.fullmatch(path):
+                continue  # the one fixed proxy path: a node name is one segment
             segments = path.split("?")[0].split("/")
             self.assertFalse(set(segments) & set(STREAMS), f"{name}: {path}")
         return reached

@@ -49,6 +49,7 @@ class Bounds:
     log_bytes: int  # k8s_logs, node_container_logs: the bytes (max_bytes)
     ci_log_bytes: int  # ci_build_log: the bytes of a build log that the tool reads (max_bytes)
     text_arg_chars: int  # each free-text argument (node_journal text, node_processes name): the most characters
+    sysctl_names: int  # node_sysctls: the most names in one call
     page_bytes: int  # each reply: a larger answer goes in pages (pages.py)
     object_bytes: int  # one item of a list, or one object without items or text (k8s_get): larger is an error
     cache_bytes: int  # the snapshots of the paged answers in the process; one answer: larger is an error
@@ -138,6 +139,7 @@ PROFILES: dict[str, Profile] = {
             log_bytes=1 << 20,
             ci_log_bytes=200_000_000,
             text_arg_chars=200,
+            sysctl_names=50,
             page_bytes=20_000,
             object_bytes=60_000,
             cache_bytes=33_554_432,
@@ -162,6 +164,7 @@ PROFILES: dict[str, Profile] = {
             log_bytes=1 << 20,
             ci_log_bytes=200_000_000,
             text_arg_chars=200,
+            sysctl_names=50,
             page_bytes=20_000,
             object_bytes=60_000,
             cache_bytes=33_554_432,
