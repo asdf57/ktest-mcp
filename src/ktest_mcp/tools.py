@@ -24,6 +24,8 @@ from ktest_api import (
     JSONError,
     K8sNode,
     LogLine,
+    NftChain,
+    NftRule,
     Node,
     NodeUsage,
     Platform,
@@ -47,6 +49,9 @@ R = TypeVar("R")
 PSEUDO_FILESYSTEMS = {"tmpfs", "devtmpfs", "overlay", "squashfs", "nsfs", "efivarfs"}
 
 PRESSURE = ("cpu", "memory", "io")
+
+# The families of nftables: the argument family of node_nftables_chains and node_nftables.
+NftFamily = Literal["ip", "ip6", "inet", "arp", "bridge", "netdev"]
 
 # The field of a row of k8s_top_pods that each value of its argument sort sorts by.
 TOP_SORT = {"cpu": "cpu_cores", "memory": "memory_bytes"}
@@ -506,6 +511,40 @@ class ReadTools:
             return None
         return {"table": table, "chain": chain, "items": chains[chain]}
 
+    def node_nftables_chains(self, node: str, family: NftFamily | None = None) -> dict[str, Any]:
+        """The nftables chains of a node, and the number of rules of each chain, in the order of nft. A base
+        chain has a type, a hook, a priority and a policy; a regular chain has "" and null. family: only the
+        chains of this family (ip, ip6, inet, arp, bridge or netdev). node_nftables gives the rules of one
+        chain. nft runs under sudo: it needs root to read the ruleset.
+        Filters: family.
+
+        Returns:
+            items: the chains. They are empty if the node has no nftables rules.
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
+        found = ask(self._node(node).netns.nftables)
+        return {"items": [nft_chain_row(c) for c in found.chains if family in (None, c.family)]}
+
+    def node_nftables(self, node: str, family: NftFamily, table: str, chain: str) -> dict[str, Any] | None:
+        """The nftables rules of one chain of a node, in the order of nft: the handle, a short text of the
+        expressions (not the exact syntax of nft; a rule of iptables-nft shows "xt match <name>"), the packets
+        and the bytes of its counter (null without a counter), and the comment. node_nftables_chains gives
+        the chains. nft runs under sudo: it needs root to read the ruleset.
+
+        Returns:
+            family, table, chain, and items: the rules. null if the node has no such chain.
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
+        found = ask(self._node(node).netns.nftables)
+        if not any((c.family, c.table, c.name) == (family, table, chain) for c in found.chains):
+            return None
+        rules = [r for r in found.rules if (r.family, r.table, r.chain) == (family, table, chain)]
+        return {"family": family, "table": table, "chain": chain, "items": [nft_rule_row(r) for r in rules]}
+
     def node_containers(
         self, node: str, state: str | None = None, pod: str | None = None, name: str | None = None
     ) -> dict[str, Any]:
@@ -648,6 +687,38 @@ class ReadTools:
                 also gives a ToolError with its message."""
         found = ask(self._node(node).netns.interface, interface)
         return plain(found) if found is not None else None
+
+    def node_link_stats(self, node: str, interface: str, match: str | None = None) -> dict[str, Any] | None:
+        """The counters of one network interface of a node: the counters of the kernel (source "kernel", from
+        ip -s -s link: rx_bytes, rx_dropped, rx_missed_errors, tx_errors, ...) and of the driver (source
+        "driver", from ethtool -S: for example the drops of the hardware and of each queue). match: only the
+        counters whose name contains this text (plain text, case-sensitive, at most the text_arg_chars of the
+        profile), for example "drop". The commands run as the SSH user.
+        Filters: match.
+
+        Returns:
+            interface, driver_counters (false if the driver has no counters, for example a vxlan interface),
+            and items: the counters. null if the node has no interface with this name.
+
+        Raises:
+            ToolError: the node is not in the site; match has a wrong length. A failure of ktest-api (SSH, a
+                command, the time) also gives a ToolError with its message."""
+        check_match(match, self.profile.bounds.text_arg_chars)
+        found = ask(self._node(node).netns.interface, interface)
+        if found is None:
+            return None
+        stats = ask(found.stats)
+        counters = [("kernel", stats.kernel), ("driver", stats.driver or {})]
+        return {
+            "interface": stats.name,
+            "driver_counters": stats.driver is not None,
+            "items": [
+                {"source": source, "name": name, "value": value}
+                for source, values in counters
+                for name, value in values.items()
+                if match is None or match in name
+            ],
+        }
 
     def node_fdb(self, node: str, interface: str) -> dict[str, Any] | None:
         """The forwarding database (FDB) of a bridge or a vxlan interface of a node: the MAC, the remote
@@ -1023,6 +1094,35 @@ class ReadTools:
         found = ask(self.api.k8s.service_endpoints, namespace, name)
         return service_row(found) if found is not None else None
 
+    def k8s_kubelet_config(self, node: str) -> dict[str, Any] | None:
+        """The configuration that the kubelet of a node uses now (configz, through the API server): the cgroup
+        driver, max_pods, the eviction thresholds, the reserved resources, the log rotation, the cluster DNS,
+        the feature gates, the manager policies, the runtime endpoint and more. node: the Kubernetes name. A
+        field that the kubelet does not send is "", null, [] or {}.
+
+        Returns:
+            The configuration, or null if the node is not in the API.
+
+        Raises:
+            ToolError: the node name has a wrong form; the API refuses the call; the kubelet does not answer. A
+                failure of ktest-api (the API, the time) also gives a ToolError with its message."""
+        found = ask(self.api.k8s.kubelet_config, node)
+        return plain(found) if found is not None else None
+
+    def k8s_health(self) -> dict[str, Any]:
+        """The health of the API server: ready (readyz answers 200), live (livez answers 200), and each check
+        of readyz and livez with ok and the reason of a failure. The API server sends "reason withheld" for
+        most failed checks; its log has the cause.
+
+        Returns:
+            ready, live, and items: the checks of readyz, then of livez.
+
+        Raises:
+            ToolError: the API refuses the call; a check line has a wrong form. A failure of ktest-api (the API,
+                the time) also gives a ToolError with its message."""
+        found = ask(self.api.k8s.health)
+        return {"ready": found.ready, "live": found.live, "items": as_dicts(found.checks)}
+
     def k8s_top_nodes(self) -> dict[str, Any]:
         """The CPU and the memory that each node uses now, as `kubectl top nodes`: cpu_cores, memory_bytes (the
         working set), and cpu_percent and memory_percent of the allocatable values of the node. The kubelet
@@ -1088,6 +1188,27 @@ class ReadTools:
             "failed_nodes": "; ".join(failed) or None,
             "items": rows[:size],
         }
+
+    def ci_builds(self, pipeline: str, job: str, limit: int | None = None) -> dict[str, Any] | None:
+        """The builds of a Concourse job, newest first: the id, the name (the build number as in the UI; "12.1"
+        is a rerun), the status (pending, started, succeeded, failed, errored or aborted), and the start and end
+        time (Unix seconds; null if the build did not start or did not end). ci_build_log gives the log of a
+        build. limit: the newest `limit` builds. Bound: the list_items of the profile; a larger value or no
+        value gives it.
+        Filters: limit.
+
+        Returns:
+            items: the builds. null if the pipeline or the job does not exist. The items are empty if the job has
+            no builds.
+
+        Raises:
+            ToolError: the server has no Concourse; limit is less than 1. A failure of ktest-api (Concourse, the
+                time) also gives a ToolError with its message."""
+        if self.ci is None:
+            raise ToolError("the server has no Concourse")
+        size = bound(limit, self.profile.bounds.list_items, "limit")
+        found = ask(self.ci.builds, pipeline, job, limit=size)
+        return {"items": as_dicts(found)} if found is not None else None
 
     def ci_build_log(
         self,
@@ -1484,13 +1605,15 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
 - First checks: k8s_nodes and k8s_events for the cluster; node_kernel_problems, node_journal_boots, node_resources,
   node_filesystems and node_certificates for a node. Times are Unix seconds unless a tool tells else.
 - Network: node_interfaces, node_link (one interface, VXLAN settings), node_routes, node_route_rules, node_sockets,
-  node_neighbors, node_fdb (VXLAN and bridge FDB), node_iptables_chains, then node_iptables for the rules of a chain.
+  node_neighbors, node_fdb (VXLAN and bridge FDB), node_iptables_chains, then node_iptables for the rules of a chain;
+  node_nftables_chains, then node_nftables for nftables. Drops and errors of an interface: node_link_stats.
   NICs, drivers and firmware: node_devices.
 - The host: node_facts (OS, kernel, CPUs, memory, uptime, clock sync), node_kernel_cmdline, node_packages, and
   node_apt_history (what apt installed, upgraded or removed, and when).
 - Containers without the API: node_containers, node_container_logs (the ID of node_containers), node_sandboxes,
   node_images.
 - Resource use: k8s_top_nodes and k8s_top_pods (from the kubelet, no metrics-server needed).
+- The API server: k8s_health (readyz and livez checks). The kubelet of a node: k8s_kubelet_config.
 - Rollouts and where the pods can run: k8s_workloads (node_selector), k8s_pods (owner, node_selector, tolerations).
 - A Service and its endpoints: k8s_service_endpoints.
 - One systemd unit: node_unit. The kernel: node_conntrack (a full table drops packets), node_modules,
@@ -1499,7 +1622,7 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
   interface out and the interfaces where the packets arrive) between two pods.
 - Objects: k8s_pods, k8s_get, k8s_list (a fixed list of kinds, no Secrets; env values and ConfigMap data are
   removed). Files and sysctls: node_file (in the paths of the profile).
-- CI: ci_build_log gives the log of a Concourse build, if the server has a Concourse.
+- CI: ci_builds gives the builds of a Concourse job, ci_build_log the log of a build, if the server has a Concourse.
 Answers:
 - An answer is null ("not there"), a small object, or an object with items (a list) or text (a str).
 - A large answer comes in pages. A page has count, page, pages, cursor, truncated, hint and fetched_at,
@@ -1507,6 +1630,37 @@ Answers:
 - The logs, the journal, the kernel problems and the events start on the last page: the newest data.
 - truncated: true tells that the source has more data than the answer. The hint tells what to do.
 - A cursor lives in this server process until newer answers push it out. Then call the tool again."""
+
+
+def nft_chain_row(c: NftChain) -> dict[str, Any]:
+    """The row of an nftables chain for node_nftables_chains: the chain is "chain", as in node_iptables_chains.
+
+    Returns:
+        family, table, chain, type, hook, priority, policy and rule_count.
+
+    Raises:
+        Nothing."""
+    return {
+        "family": c.family,
+        "table": c.table,
+        "chain": c.name,
+        "type": c.type,
+        "hook": c.hook,
+        "priority": c.priority,
+        "policy": c.policy,
+        "rule_count": c.rule_count,
+    }
+
+
+def nft_rule_row(r: NftRule) -> dict[str, Any]:
+    """The row of an nftables rule for node_nftables, without the chain that the answer tells once.
+
+    Returns:
+        handle, expr, packets, bytes and comment.
+
+    Raises:
+        Nothing."""
+    return {"handle": r.handle, "expr": r.expr, "packets": r.packets, "bytes": r.bytes, "comment": r.comment}
 
 
 def tool_names(cls: type) -> list[str]:

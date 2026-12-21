@@ -219,7 +219,7 @@ def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | 
     """Make the server with the tools and the settings of the profile.
 
     - name is the name of the profile for the log.
-    - Without a Concourse, the server has no ci_build_log.
+    - Without a Concourse, the server has no ci_builds and no ci_build_log.
     - With the rate_limit of the profile, each tool takes at most that many calls per minute.
     - Each profile has the tool result_page: the other pages of a large answer.
     - It logs the count of the tools.
@@ -230,7 +230,7 @@ def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | 
     Raises:
         Nothing."""
     objects: dict[type, object] = {ReadTools: ReadTools(api, profile, ci), ProbeTools: ProbeTools(api)}
-    skip = set() if ci is not None else {"ci_build_log"}
+    skip = set() if ci is not None else {"ci_builds", "ci_build_log"}
     pager = Pager(profile.bounds)
     server = AuditedServer(name, api, pager, RateLimit(profile.rate_limit) if profile.rate_limit else None)
     counts = []
@@ -309,7 +309,9 @@ def main() -> None:
     )
     parser.add_argument("--kubeconfig", required=True, help="the kubeconfig of the cluster")
     parser.add_argument("--context", help="the context of the kubeconfig")
-    parser.add_argument("--concourse-url", help="a Concourse for the tool ci_build_log (password: $CONCOURSE_PASSWORD)")
+    parser.add_argument(
+        "--concourse-url", help="a Concourse for the tools ci_builds and ci_build_log (password: $CONCOURSE_PASSWORD)"
+    )
     parser.add_argument("--concourse-user", default="ktest", help="a local Concourse user that can only read")
     parser.add_argument("--concourse-team", default="main")
     parser.add_argument(

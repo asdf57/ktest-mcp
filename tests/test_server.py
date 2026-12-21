@@ -15,6 +15,7 @@ from unittest import mock
 
 from _fake import SiteTestCase
 from ktest_api import Error, Event, FileContent, Items, Journal, JSONError, K8sNode, Limits, LogLine, Refused
+from ktest_api.concourse import Build
 from ktest_api.cri import Container
 from ktest_api.device import Device, Mlx
 from ktest_api.net import ProbeResult, TcState
@@ -57,6 +58,12 @@ BASE_ARGS: dict[str, dict[str, Any]] = {
     "node_certificates": {"node": "w1"},
     "node_iptables_chains": {"node": "w1"},
     "node_iptables": {"node": "w1", "chain": "INPUT"},
+    "node_nftables_chains": {"node": "w1"},
+    "node_nftables": {"node": "w1", "family": "ip", "table": "filter", "chain": "INPUT"},
+    "node_link_stats": {"node": "w1", "interface": "eth0"},
+    "k8s_kubelet_config": {"node": "w1"},
+    "k8s_health": {},
+    "ci_builds": {"pipeline": "p", "job": "j"},
     "node_containers": {"node": "w1"},
     "node_interfaces": {"node": "w1"},
     "node_link": {"node": "w1", "interface": "eth0"},
@@ -148,6 +155,16 @@ COMMANDS: dict[str, list[list[str]]] = {
     ],
     "node_iptables_chains": [SUDO + ["iptables-save", "-t", "filter"]],
     "node_iptables": [SUDO + ["iptables-save", "-t", "filter"]],
+    "node_nftables_chains": [SUDO + ["nft", "-j", "list", "ruleset"]],
+    "node_nftables": [SUDO + ["nft", "-j", "list", "ruleset"]],
+    "node_link_stats": [
+        ["ip", "-j", "-d", "addr", "show"],
+        ["ip", "-j", "-s", "-s", "link", "show", "dev", "eth0"],
+        ["ethtool", "-S", "eth0"],
+    ],
+    "k8s_kubelet_config": [],
+    "k8s_health": [],
+    "ci_builds": [],
     "node_containers": [SUDO + ["crictl", "ps", "-a", "-o", "json"], *CLOCK],
     "node_interfaces": [["ip", "-j", "-d", "addr", "show"]],
     "node_link": [["ip", "-j", "-d", "addr", "show"]],
@@ -211,6 +228,8 @@ API_CALLS: dict[str, list[tuple[str, str]]] = {
         ),
     ],
     "k8s_top_nodes": [("GET", "/api/v1/nodes?limit=5000"), ("GET", "/api/v1/nodes/w1/proxy/stats/summary")],
+    "k8s_kubelet_config": [("GET", "/api/v1/nodes/w1/proxy/configz")],
+    "k8s_health": [("GET", "/readyz?verbose=true"), ("GET", "/livez?verbose=true")],
     "k8s_top_pods": [("GET", "/api/v1/nodes?limit=5000"), ("GET", "/api/v1/nodes/w1/proxy/stats/summary")],
 }
 
@@ -237,10 +256,11 @@ HOSTILE = [
     "--x",
 ]
 
-# The subresources that run a command or open a connection: no read tool may reach them. The one exception is
-# the stats summary of a node (k8s_top_nodes, k8s_top_pods): NODE_STATS.
+# The subresources that run a command or open a connection: no read tool may reach them. The exceptions are
+# the stats summary of a node (k8s_top_nodes, k8s_top_pods) and the configz of its kubelet
+# (k8s_kubelet_config): NODE_PROXY.
 STREAMS = ("exec", "attach", "portforward", "proxy")
-NODE_STATS = re.compile(r"/api/v1/nodes/[^/?]+/proxy/stats/summary")
+NODE_PROXY = re.compile(r"/api/v1/nodes/[^/?]+/proxy/(stats/summary|configz)")
 
 
 def fail() -> None:
@@ -365,7 +385,7 @@ class ProfileTest(unittest.TestCase):
     def test_no_ci_tool_without_a_concourse(self) -> None:
         with self.assertLogs("ktest_mcp"):
             tools = listed(build("read", PROFILES["read"], no_nodes()))
-        self.assertEqual(set(tools), READ_NAMES - {"ci_build_log"} | {PAGE_TOOL})
+        self.assertEqual(set(tools), READ_NAMES - {"ci_builds", "ci_build_log"} | {PAGE_TOOL})
 
     def test_the_limits_of_the_profile_read(self) -> None:
         limits = READ.limits
@@ -675,6 +695,21 @@ class ServerTest(unittest.TestCase):
         ci.build_log_lines.return_value = iter_lines(["ééééé", "b"])
         out = ReadTools(mock.Mock(), small, ci=ci).ci_build_log("p", "j", build_number=1)
         self.assertEqual(out, {"tail": 200, "truncated": True, "text": "ééééé"})  # 10 bytes: no part of a character
+
+    def test_ci_builds_newest_first(self) -> None:
+        ci = mock.Mock()
+        ci.builds.return_value = [Build(12, "12", "failed", 100, 160, "main", "deploy", "unit")]
+        out = ReadTools(mock.Mock(), READ, ci=ci).ci_builds("deploy", "unit", limit=10**9)
+        self.assertEqual(
+            out,
+            {"items": [{"id": 12, "name": "12", "status": "failed", "start_time": 100, "end_time": 160}
+                       | {"team": "main", "pipeline": "deploy", "job": "unit"}]},
+        )  # fmt: skip
+        self.assertEqual(ci.builds.call_args, mock.call("deploy", "unit", limit=READ.bounds.list_items))
+        ci.builds.return_value = None
+        self.assertIsNone(ReadTools(mock.Mock(), READ, ci=ci).ci_builds("deploy", "nosuch"))
+        with self.assertRaisesRegex(ToolError, "the server has no Concourse"):
+            ReadTools(mock.Mock(), READ).ci_builds("deploy", "unit")
 
     def test_ci_log_lines_that_match(self) -> None:
         ci = mock.Mock()
@@ -1030,6 +1065,7 @@ class SiteToolTest(SiteTestCase):
     def tools(self) -> ReadTools:
         ci = mock.Mock()
         ci.build_log_lines.side_effect = no_lines
+        ci.builds.return_value = []
         return ReadTools(self.t, READ, ci=ci)
 
     def test_each_read_tool_sends_exact_commands(self) -> None:
@@ -1046,6 +1082,7 @@ class SiteToolTest(SiteTestCase):
     def test_each_tool_gives_json_through_the_server(self) -> None:
         ci = mock.Mock()
         ci.build_log_lines.side_effect = lambda *_, **__: iter_lines(["a", "b"])
+        ci.builds.return_value = []
         with self.assertLogs("ktest_mcp"):
             server = build("diagnose", DIAGNOSE, self.t, ci)
         for name in sorted(READ_NAMES | PROBE_NAMES):
@@ -1062,6 +1099,7 @@ class SiteToolTest(SiteTestCase):
     def test_each_tool_keeps_the_result_contract(self) -> None:
         ci = mock.Mock()
         ci.build_log_lines.side_effect = lambda *_, **__: iter_lines(["a", "b"])
+        ci.builds.return_value = []
         with self.assertLogs("ktest_mcp"):
             server = build("diagnose", DIAGNOSE, self.t, ci)
         for name in sorted(READ_NAMES | PROBE_NAMES):
@@ -1071,6 +1109,9 @@ class SiteToolTest(SiteTestCase):
             for name, args in (
                 ("node_file", {"node": "w1", "path": "/var/log/missing"}),
                 ("node_iptables", {"node": "w1", "chain": "NOSUCH"}),
+                ("node_nftables", {"node": "w1", "family": "ip", "table": "filter", "chain": "NOSUCH"}),
+                ("node_link_stats", {"node": "w1", "interface": "nosuch0"}),
+                ("k8s_kubelet_config", {"node": "nosuch"}),
             ):
                 self.assertIsNone(answer(server, name, args), name)  # "not there" is null
 
@@ -1219,6 +1260,64 @@ class NewReadToolTest(SiteTestCase):
         self.assertEqual((len(one["items"]), one["truncated"]), (1, True))
         with self.assertRaisesRegex(ToolError, "no node 'w9' in the API"):
             read.k8s_top_pods(node="w9")
+
+    def test_nftables_chains_and_the_rules_of_a_chain(self) -> None:
+        read = ReadTools(self.t, READ)
+        chains = read.node_nftables_chains("w1")["items"]
+        self.assertEqual(
+            chains[0],
+            {"family": "ip", "table": "filter", "chain": "INPUT", "type": "filter", "hook": "input", "priority": 0}
+            | {"policy": "accept", "rule_count": 1},
+        )
+        self.assertEqual((chains[1]["chain"], chains[1]["hook"], chains[1]["rule_count"]), ("KUBE-FIREWALL", "", 0))
+        self.assertEqual(read.node_nftables_chains("w1", family="ip6")["items"], [])
+        rules = read.node_nftables("w1", "ip", "filter", "INPUT")
+        self.assertEqual(
+            rules,
+            {"family": "ip", "table": "filter", "chain": "INPUT", "items": [
+                {"handle": 3, "expr": "counter jump KUBE-FIREWALL", "packets": 7, "bytes": 420, "comment": ""}]},
+        )  # fmt: skip
+        self.assertEqual(read.node_nftables("w1", "ip", "filter", "KUBE-FIREWALL"), {
+            "family": "ip", "table": "filter", "chain": "KUBE-FIREWALL", "items": []})  # fmt: skip
+        self.assertIsNone(read.node_nftables("w1", "inet", "filter", "INPUT"))  # another family
+
+    def test_link_stats_of_the_kernel_and_the_driver(self) -> None:
+        read = ReadTools(self.t, READ)
+        stats = read.node_link_stats("w1", "eth0")
+        assert stats is not None
+        self.assertEqual((stats["interface"], stats["driver_counters"]), ("eth0", True))
+        self.assertEqual(
+            stats["items"],
+            [
+                {"source": "kernel", "name": "rx_bytes", "value": 10},
+                {"source": "kernel", "name": "rx_dropped", "value": 2},
+                {"source": "kernel", "name": "tx_bytes", "value": 20},
+                {"source": "driver", "name": "rx_missed", "value": 3},
+                {"source": "driver", "name": "tx_timeout", "value": 0},
+            ],
+        )
+        missed = read.node_link_stats("w1", "eth0", match="miss")
+        assert missed is not None
+        self.assertEqual([i["name"] for i in missed["items"]], ["rx_missed"])
+        with self.assertRaisesRegex(ToolError, "match must have 1 to"):
+            read.node_link_stats("w1", "eth0", match="")
+
+    def test_kubelet_config_and_health(self) -> None:
+        read = ReadTools(self.t, READ)
+        config = read.k8s_kubelet_config("w1")
+        assert config is not None
+        self.assertEqual((config["node"], config["cgroup_driver"], config["max_pods"]), ("w1", "systemd", 110))
+        self.assertEqual((config["eviction_hard"], config["feature_gates"]), ({"memory.available": "100Mi"}, {}))
+        self.assertNotIn("raw", config)
+        health = read.k8s_health()
+        self.assertEqual((health["ready"], health["live"]), (True, True))
+        self.assertEqual(
+            health["items"][:2],
+            [
+                {"endpoint": "readyz", "name": "ping", "ok": True, "reason": ""},
+                {"endpoint": "readyz", "name": "etcd", "ok": True, "reason": ""},
+            ],
+        )
 
     def test_top_pods_by_memory(self) -> None:
         read = ReadTools(self.t, READ)
@@ -1382,6 +1481,7 @@ class HostileInputTest(SiteTestCase):
     def test_hostile_values_in_each_parameter(self) -> None:
         ci = mock.Mock()
         ci.build_log_lines.side_effect = no_lines
+        ci.builds.return_value = []
         with self.assertLogs("ktest_mcp"):
             # Many calls of each tool: no rate limit, so that each call reaches the tool.
             server = build("diagnose", dataclasses.replace(DIAGNOSE, rate_limit=None), self.t, ci)
@@ -1417,8 +1517,8 @@ class HostileInputTest(SiteTestCase):
                 reached += 1
         for method, path in self.api_calls():
             self.assertEqual(method, "GET", f"{name}: {path}")
-            if NODE_STATS.fullmatch(path):
-                continue  # the one fixed proxy path: a node name is one segment
+            if NODE_PROXY.fullmatch(path):
+                continue  # a fixed proxy path: a node name is one segment
             segments = path.split("?")[0].split("/")
             self.assertFalse(set(segments) & set(STREAMS), f"{name}: {path}")
         return reached

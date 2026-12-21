@@ -5,7 +5,7 @@ It gives an agent tools for a Kubernetes site:
 
 - the nodes, over SSH,
 - the cluster, through its API,
-- the logs of a Concourse build.
+- the builds of a Concourse job and the log of a build.
 
 The server only reads.
 It has no tool that changes the site.
@@ -57,7 +57,7 @@ SSH:
   SSH refuses a node that is not in the file, or that has a different key.
   Without this option, SSH does not check the host keys.
 
-Concourse (only for the tool `ci_build_log`):
+Concourse (only for the tools `ci_builds` and `ci_build_log`):
 
 - `--concourse-url URL`: the Concourse. The server reads the password from `$CONCOURSE_PASSWORD`.
 - `--concourse-user NAME`: a local Concourse user that can only read. The default is `ktest`.
@@ -116,8 +116,8 @@ The server refuses an argument that the tool does not have, before the call.
 Thus a long value cannot push the other arguments out of the line.
 
 At start, the server writes the profile and the count of its tools to stderr.
-For example: `profile read: 31 tools (30 read, 1 page)` (without a Concourse),
-or `profile diagnose: 34 tools (31 read, 2 probe, 1 page)`.
+For example: `profile read: 48 tools (47 read, 1 page)` (without a Concourse),
+or `profile diagnose: 52 tools (49 read, 2 probe, 1 page)`.
 
 ## Profiles
 
@@ -172,7 +172,10 @@ The two profiles have the same limits and the same bounds.
 With `read_only`, each write action of ktest-api raises `Refused` before anything goes out.
 The Kubernetes client also refuses each request that is not a GET.
 It also refuses a GET of `exec`, `attach`, `portforward` and `proxy`.
-It allows one proxy request: the stats summary of the kubelet of a node (`k8s_top_nodes`, `k8s_top_pods`).
+It allows two proxy requests of the kubelet of a node:
+
+- the stats summary (`k8s_top_nodes`, `k8s_top_pods`);
+- the configz (`k8s_kubelet_config`).
 
 ### The allowed file paths
 
@@ -297,6 +300,9 @@ The tools give the bound to ktest-api as a size parameter, so less data comes fr
 | `k8s_top_pods` | `limit` (after the sort) | `list_items` (the nodes, and the pods) | `node`, `namespace` |
 | `k8s_logs` | `tail` | `log_lines`, `log_bytes`; `log_scan_bytes` and `log_context` for a search | `container`, `previous`, `since`, `until`, `match`, `context` |
 | `ci_build_log` | `tail` | `log_lines`, and `ci_log_bytes` for the bytes that it reads | `attempt`, `start`, `match` |
+| `ci_builds` | `limit` | `list_items` | - |
+| `node_link_stats` | - | - | `match` |
+| `node_nftables_chains` | - | - | `family` |
 
 Other arguments select a part of the answer:
 
@@ -329,7 +335,7 @@ Each line of the answer starts with its time (RFC 3339, UTC, to the microsecond)
 The other tools give small answers. They have no size argument.
 
 `text_arg_chars` bounds each free-text argument: `match` of `node_journal`, `k8s_logs`, `node_container_logs` and
-`ci_build_log`, and `name` of `node_processes`, `node_images` and `node_modules`.
+`ci_build_log` and `node_link_stats`, and `name` of `node_processes`, `node_images` and `node_modules`.
 A longer value is an error.
 
 ### The rate limit
@@ -553,6 +559,9 @@ The profile `diagnose` has the read tools and the probe tools.
 - `node_fdb`: the FDB of a bridge or a vxlan interface. For Flannel: the remote node of each VTEP MAC.
 - `node_iptables_chains`: the iptables chains of a table, and the number of rules of each chain.
 - `node_iptables`: the rules of one iptables chain.
+- `node_nftables_chains`: the nftables chains, with the hook, the priority, the policy and the number of rules.
+- `node_nftables`: the rules of one nftables chain, with their counters.
+- `node_link_stats`: the counters of one interface: from the kernel (`ip -s -s link`) and from the driver (`ethtool -S`).
 - `node_containers`: the containers of the container runtime.
 - `node_container_logs`: the log of a container from the container runtime (crictl), also when the API server is down.
 - `node_sandboxes`: the pod sandboxes of the container runtime (crictl pods).
@@ -572,6 +581,8 @@ The profile `diagnose` has the read tools and the probe tools.
 - `k8s_top_nodes`: the CPU and the memory that each node uses, and their percent of the allocatable values.
 - `k8s_top_pods`: the pods that use the most CPU (or the most memory, with `sort="memory"`).
 - `k8s_service_endpoints`: a Service and its endpoints, with their conditions, nodes and pods.
+- `k8s_kubelet_config`: the configuration that the kubelet of a node uses now (configz).
+- `k8s_health`: the readyz and livez checks of the API server.
 - `k8s_get`, `k8s_list`: the objects of a fixed list of kinds.
 
 `k8s_top_nodes` and `k8s_top_pods` read the stats summary of the kubelet of each node through the API server.
@@ -614,6 +625,9 @@ The argument `include_raw` adds it, only on the Kubernetes tools.
 
 ### In CI
 
+`ci_builds` gives the builds of a Concourse job, newest first: the status and the start and end times.
+The bound of `limit` is `bounds.list_items`.
+
 `ci_build_log` gives the log of a Concourse build, or of a rerun.
 
 - It gives the last `tail` lines, or `tail` lines from the line `start`.
@@ -621,7 +635,7 @@ The argument `include_raw` adds it, only on the Kubernetes tools.
 - With `match`, it gives only the lines that contain that text.
 - It reads at most `bounds.ci_log_bytes` of the log (200 MB in `read`).
 
-The tool is available only if the server starts with `--concourse-url`.
+The tools are available only if the server starts with `--concourse-url`.
 The server reads the password from `$CONCOURSE_PASSWORD`.
 Thus the agent and the process list do not see the password.
 
@@ -664,6 +678,12 @@ A test calls each tool through the server and checks this contract.
 | `node_iptables_chains` | `{table, items: [{chain, rule_count}]}` |
 | `node_iptables` | `{table, chain, items: rules}`, or `null` if the table has no such chain |
 | `node_fdb` | `{items}`, or `null` if the node has no such interface |
+| `node_nftables_chains` | `{items: [{family, table, chain, type, hook, priority, policy, rule_count}]}` |
+| `node_nftables` | `{family, table, chain, items: [{handle, expr, packets, bytes, comment}]}`, or `null` if there is no such chain |
+| `node_link_stats` | `{interface, driver_counters, items: [{source, name, value}]}`, or `null` if the node has no such interface |
+| `k8s_kubelet_config` | the configuration, or `null` if the node is not in the API |
+| `k8s_health` | `{ready, live, items: [{endpoint, name, ok, reason}]}` |
+| `ci_builds` | `{items: [{id, name, status, start_time, end_time, team, pipeline, job}]}`, newest first, or `null` if the job does not exist |
 | `node_file` | `{truncated, text}`, or `null` if the file does not exist |
 | `node_container_logs`, `k8s_logs` | `{tail, truncated, text}`, or `null` if the container or the pod does not exist |
 | `ci_build_log` | `{tail, truncated, text}`, or `null` if the build does not exist |

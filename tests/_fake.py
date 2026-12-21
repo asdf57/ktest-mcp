@@ -15,8 +15,11 @@ It answers some reads:
 - `cat /proc/modules`, `crictl images`, and `systemctl show` of one unit (the unit nosuch is not found).
 - `cat /proc/cmdline`, and the apt history: `find /var/log/apt ...` and `zcat -f -- <files>` (two events).
 
-The fake API also has the stats summary of w1, the Service ns/svc with one EndpointSlice, and the Deployment
-ns/web."""
+The fake ssh also answers `nft -j list ruleset` (the chains INPUT and KUBE-FIREWALL), `ip -j -s -s link` and
+`ethtool -S`.
+
+The fake API also has the stats summary and the configz of w1, readyz and livez (healthy), the Service ns/svc
+with one EndpointSlice, and the Deployment ns/web."""
 
 import http.server
 import json
@@ -64,6 +67,9 @@ STATS = {
         {"podRef": {"name": "q", "namespace": "kube-system"}, "cpu": {"usageNanoCores": 3000000}},
     ],
 }
+
+# The configz of the kubelet of w1, at /api/v1/nodes/w1/proxy/configz.
+CONFIGZ = {"kubeletconfig": {"cgroupDriver": "systemd", "maxPods": 110, "evictionHard": {"memory.available": "100Mi"}}}
 
 # The Service ns/svc, and its EndpointSlice with one ready and one terminating endpoint.
 SERVICE = {
@@ -175,6 +181,15 @@ APT = (
     "Install: jq:amd64 (1.7.1-6), libjq1:amd64 (1.7.1-6, automatic)\\nEnd-Date: 2026-12-01  10:00:02\\n\\n"
     "Start-Date: 2026-12-20  21:49:58\\nUpgrade: curl:amd64 (8.14.1-2, 8.14.1-3)\\nEnd-Date: 2026-12-20  21:49:59\\n"
 )
+NFT = [
+    {"metainfo": {"version": "1.1.3"}},
+    {"table": {"family": "ip", "name": "filter", "handle": 1}},
+    {"chain": {"family": "ip", "table": "filter", "name": "INPUT", "handle": 1, "type": "filter", "hook": "input",
+               "prio": 0, "policy": "accept"}},
+    {"chain": {"family": "ip", "table": "filter", "name": "KUBE-FIREWALL", "handle": 2}},
+    {"rule": {"family": "ip", "table": "filter", "chain": "INPUT", "handle": 3,
+              "expr": [{"counter": {"packets": 7, "bytes": 420}}, {"jump": {"target": "KUBE-FIREWALL"}}]}},
+]
 PING = "3 packets transmitted, 3 received, 0% packet loss\\nrtt min/avg/max/mdev = 0.1/0.2/0.3/0.1 ms\\n"
 PROC = {
     "/proc/sys/net/netfilter/nf_conntrack_count": "5",
@@ -203,6 +218,12 @@ elif words[:2] == ["openssl", "x509"]:
 elif words == ["ip", "-j", "-d", "addr", "show"]:
     print(json.dumps([{"ifname": "eth0", "mtu": 1500, "flags": ["UP"], "operstate": "UP",
                        "addr_info": [{"family": "inet", "local": "10.0.0.1", "prefixlen": 24}]}]))
+elif words == ["nft", "-j", "list", "ruleset"]:
+    print(json.dumps({"nftables": NFT}))
+elif words[:5] == ["ip", "-j", "-s", "-s", "link"]:
+    print(json.dumps([{"ifname": words[-1], "stats64": {"rx": {"bytes": 10, "dropped": 2}, "tx": {"bytes": 20}}}]))
+elif words[:2] == ["ethtool", "-S"]:
+    print("NIC statistics:\\n     rx_missed: 3\\n     tx_timeout: 0")
 elif words == ["uname", "-n", "-r", "-m"]:
     print("w1 6.1.0 x86_64")
 elif words[:4] == ["grep", "-H", "^", "--"]:
@@ -283,6 +304,11 @@ class _API(http.server.BaseHTTPRequestHandler):
             body = DISCOVERY
         elif path == "/api/v1/nodes/w1/proxy/stats/summary":
             body = STATS
+        elif path == "/api/v1/nodes/w1/proxy/configz":
+            body = CONFIGZ
+        elif path in ("/readyz", "/livez"):
+            self.reply_text(200, f"[+]ping ok\n[+]etcd ok\n{path[1:]} check passed\n")
+            return
         elif path == "/api/v1/namespaces/ns/services/svc":
             body = SERVICE
         elif path == "/apis/discovery.k8s.io/v1/namespaces/ns/endpointslices":
@@ -316,9 +342,12 @@ class _API(http.server.BaseHTTPRequestHandler):
         self.server.calls.append((self.command, self.path))
 
     def reply(self, code: int, body: dict[str, Any]) -> None:
-        data = json.dumps(body).encode()
+        self.reply_text(code, json.dumps(body), "application/json")
+
+    def reply_text(self, code: int, text: str, content_type: str = "text/plain") -> None:
+        data = text.encode()
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)

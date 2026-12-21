@@ -31,6 +31,7 @@ SIZED = {
     "logs": "max_bytes",
     "file": "max_bytes",
     "build_log_lines": "max_bytes",
+    "builds": "limit",
 }
 
 READ = PROFILES["read"]
