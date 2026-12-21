@@ -47,8 +47,10 @@ class Bounds:
     journal_entries: int  # node_journal, node_kernel_problems: the newest entries (tail)
     log_lines: int  # k8s_logs, node_container_logs, ci_build_log: the lines (tail)
     log_bytes: int  # k8s_logs, node_container_logs: the bytes (max_bytes)
+    log_scan_bytes: int  # k8s_logs, node_container_logs with until or match: the bytes that the tool reads
+    log_context: int  # k8s_logs, node_container_logs: the most lines of context before and after a match
     ci_log_bytes: int  # ci_build_log: the bytes of a build log that the tool reads (max_bytes)
-    text_arg_chars: int  # each free-text argument (node_journal text, node_processes name): the most characters
+    text_arg_chars: int  # each free-text argument (match of the logs and the journal, a name): the most characters
     sysctl_names: int  # node_sysctls: the most names in one call
     page_bytes: int  # each reply: a larger answer goes in pages (pages.py)
     object_bytes: int  # one item of a list, or one object without items or text (k8s_get): larger is an error
@@ -137,6 +139,8 @@ PROFILES: dict[str, Profile] = {
             journal_entries=1000,
             log_lines=200,
             log_bytes=1 << 20,
+            log_scan_bytes=16_777_216,
+            log_context=5,
             ci_log_bytes=200_000_000,
             text_arg_chars=200,
             sysctl_names=50,
@@ -162,6 +166,8 @@ PROFILES: dict[str, Profile] = {
             journal_entries=1000,
             log_lines=200,
             log_bytes=1 << 20,
+            log_scan_bytes=16_777_216,
+            log_context=5,
             ci_log_bytes=200_000_000,
             text_arg_chars=200,
             sysctl_names=50,

@@ -22,8 +22,10 @@ from ktest_api import (
     Error,
     Event,
     Interface,
+    Items,
     JSONError,
     K8sNode,
+    LogLine,
     Node,
     NodeUsage,
     Platform,
@@ -37,7 +39,7 @@ from ktest_api import (
 from .redact import LAST_APPLIED, ReadKind, api_version, redact
 
 if TYPE_CHECKING:
-    from .profiles import Profile  # profiles.py imports this module for the tool classes
+    from .profiles import Bounds, Profile  # profiles.py imports this module for the tool classes
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -270,7 +272,7 @@ class ReadTools:
         self,
         node: str,
         units: list[str] | None = None,
-        text: str | None = None,
+        match: str | None = None,
         boot: int | None = 0,
         since: str | None = None,
         until: str | None = None,
@@ -279,30 +281,28 @@ class ReadTools:
         tail: int | None = None,
     ) -> dict[str, Any]:
         """The journal entries of a node. boot: 0 is the current boot, -1 the previous, null all boots.
-        since/until: a journalctl time ("-10m", "2026-12-15 10:00:00"). text: only the entries whose
-        message contains this text (literal, case-sensitive, at most the text_arg_chars of the profile). priority: for
-        example "err" or "0..3". kernel=true gives the kernel messages (as dmesg). t is the seconds
+        since/until: a journalctl time ("-10m", "2026-12-15 10:00:00"). match: only the entries whose
+        message contains this text (plain text, case-sensitive, at most the text_arg_chars of the profile).
+        priority: for example "err" or "0..3". kernel=true gives the kernel messages (as dmesg). t is the seconds
         since the boot. tail: the node sends only the newest `tail` entries that match. Bound: the
         journal_entries of the profile; a larger value or no value gives it. Older entries are expected:
         use since/until for an earlier time.
-        Filters: units, text, boot, since, until, priority, kernel, tail.
+        Filters: units, match, boot, since, until, priority, kernel, tail.
 
         Returns:
             tail: the tail that the tool applied. items: the entries that the node sent, oldest first. They
             are empty if nothing matches or the boot is not in the journal.
 
         Raises:
-            ToolError: the node is not in the site; text has a wrong length; tail is less than 1; a unit,
+            ToolError: the node is not in the site; match has a wrong length; tail is less than 1; a unit,
                 a priority or a time has a wrong form. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        chars = self.profile.bounds.text_arg_chars
-        if text is not None and not 1 <= len(text) <= chars:
-            raise ToolError(f"text must have 1 to {chars} characters")
+        check_match(match, self.profile.bounds.text_arg_chars)
         size = bound(tail, self.profile.bounds.journal_entries, "tail")
         j = ask(
             self._node(node).journal.entries,
             units=units,
-            grep=re.escape(text) if text else None,
+            grep=re.escape(match) if match else None,
             boot=boot,
             since=since,
             until=until,
@@ -760,24 +760,41 @@ class ReadTools:
         interfaces = {i.name: i for i in ask(n.netns.interfaces)}
         return {"items": [device_row(d, interfaces) for d in ask(n.devices)]}
 
-    def node_container_logs(self, node: str, container: str, tail: int | None = None) -> dict[str, Any] | None:
+    def node_container_logs(
+        self,
+        node: str,
+        container: str,
+        tail: int | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        match: str | None = None,
+        context: int | None = None,
+    ) -> dict[str, Any] | None:
         """The log of a container from the container runtime of a node (crictl logs): also for an exited
         container, and when the API server is down. container: the ID of node_containers, or a prefix of it.
-        The last `tail` lines. Bound: the log_lines of the profile; a larger value or no value gives it.
-        crictl sends at most the log_bytes of the profile, from the start of these lines; these bytes
-        include the time of each line.
-        Filters: tail.
+        The stdout and the stderr are in the order of the times. Each line starts with its time (RFC 3339, UTC).
+        tail: the last `tail` lines (with match: the last `tail` matches). Bound: the log_lines of the profile;
+        a larger value or no value gives it. since/until: RFC 3339 times with a zone, for example
+        "2026-12-20T10:00:00Z": only the lines from since to until (both included). match: only the lines that contain
+        this text (plain text, case-sensitive, at most the text_arg_chars of the profile). context: with match, also
+        this many lines before and after each match (0 to the log_context of the profile); a line "--" separates
+        the groups. Without until and match, the source sends at most the log_bytes of the profile. With until or
+        match, the tool reads at most the log_scan_bytes of the profile from since on, and filters the lines; until
+        does not stop the read. The answer has at most the log_bytes of the profile, from the start of the lines.
+        Filters: tail, since, until, match, context.
 
         Returns:
-            tail: the tail that the tool applied; truncated: true if log_bytes cut the log (the newest lines
-            are missing); text: the log. null if the runtime has no container with that ID.
+            tail: the tail that the tool applied; truncated: true if a bound cut the log (the newest lines
+            are missing); text: the lines. null if the runtime has no container with that ID.
 
         Raises:
-            ToolError: the node is not in the site; tail is less than 1; the ID has a wrong form. A failure
-                of ktest-api (SSH, a command, the time) also gives a ToolError with its message."""
-        size = bound(tail, self.profile.bounds.log_lines, "tail")
-        found = ask(self._node(node).cri.logs, container, tail=size, max_bytes=self.profile.bounds.log_bytes)
-        return {"tail": size, "truncated": found.truncated, "text": found.text} if found is not None else None
+            ToolError: the node is not in the site; tail is less than 1; the ID has a wrong form; since or
+                until is not a RFC 3339 time with a zone; match has a wrong length; context is out of range or
+                has no match. A failure of ktest-api (SSH, a command, the time) also gives a ToolError with its
+                message."""
+        q = log_query(self.profile.bounds, tail, since, until, match, context)
+        found = ask(self._node(node).cri.log_lines, container, since=q.since, tail=q.source_tail, max_bytes=q.max_bytes)
+        return log_answer(found, q, self.profile.bounds.log_bytes)
 
     def node_units(self, node: str) -> dict[str, Any]:
         """The systemd units that started in the current boot of a node, in the order of their start,
@@ -841,32 +858,50 @@ class ReadTools:
         return {"truncated": found.truncated, "items": [redact(i) for i in found]}
 
     def k8s_logs(
-        self, namespace: str, pod: str, container: str | None = None, tail: int | None = None, previous: bool = False
+        self,
+        namespace: str,
+        pod: str,
+        container: str | None = None,
+        tail: int | None = None,
+        previous: bool = False,
+        since: str | None = None,
+        until: str | None = None,
+        match: str | None = None,
+        context: int | None = None,
     ) -> dict[str, Any] | None:
-        """The log of a container of a pod: the last `tail` lines. Bound: the log_lines of the profile; a
-        larger value or no value gives it. The API sends at most the log_bytes of the profile, from the start
-        of these lines. previous=true gives the log of the container before its last restart.
-        Filters: tail.
+        """The log of a container of a pod. previous=true gives the log of the container before its last
+        restart. Each line starts with its time (RFC 3339, UTC).
+        tail: the last `tail` lines (with match: the last `tail` matches). Bound: the log_lines of the profile;
+        a larger value or no value gives it. since/until: RFC 3339 times with a zone, for example
+        "2026-12-20T10:00:00Z": only the lines from since to until (both included). match: only the lines that contain
+        this text (plain text, case-sensitive, at most the text_arg_chars of the profile). context: with match, also
+        this many lines before and after each match (0 to the log_context of the profile); a line "--" separates
+        the groups. Without until and match, the source sends at most the log_bytes of the profile. With until or
+        match, the tool reads at most the log_scan_bytes of the profile from since on, and filters the lines; until
+        does not stop the read. The answer has at most the log_bytes of the profile, from the start of the lines.
+        Filters: tail, since, until, match, context.
 
         Returns:
-            tail: the tail that the tool applied; truncated: true if log_bytes cut the log (the newest lines
-            are missing); text: the log. null if the pod or the container does not exist, or (previous=true)
+            tail: the tail that the tool applied; truncated: true if a bound cut the log (the newest lines
+            are missing); text: the lines. null if the pod or the container does not exist, or (previous=true)
             if the container has no earlier run.
 
         Raises:
-            ToolError: tail is less than 1; a name has a wrong form; the API refuses the call. A failure of
-                ktest-api (the API, the time) also gives a ToolError with its message."""
-        size = bound(tail, self.profile.bounds.log_lines, "tail")
+            ToolError: tail is less than 1; a name has a wrong form; since or until is not a RFC 3339 time with
+                a zone; match has a wrong length; context is out of range or has no match; the API refuses the
+                call. A failure of ktest-api (the API, the time) also gives a ToolError with its message."""
+        q = log_query(self.profile.bounds, tail, since, until, match, context)
         found = ask(
-            self.api.k8s.logs,
+            self.api.k8s.log_lines,
             namespace,
             pod,
             container=container,
-            tail=size,
             previous=previous,
-            max_bytes=self.profile.bounds.log_bytes,
+            since=q.since,
+            tail=q.source_tail,
+            max_bytes=q.max_bytes,
         )
-        return {"tail": size, "truncated": found.truncated, "text": found.text} if found is not None else None
+        return log_answer(found, q, self.profile.bounds.log_bytes)
 
     def k8s_events(
         self,
@@ -1070,8 +1105,8 @@ class ReadTools:
         - tail: the count of lines. Bound: the log_lines of the profile; a larger value or no value gives it.
         - start=None: the last `tail` lines. start=K: `tail` lines from line K (1 is the first line);
           the tool stops reading there, so this is quick for a large log.
-        - match: only the lines that contain this text (plain text, not a pattern). Each line then starts
-          with its line number.
+        - match: only the lines that contain this text (plain text, not a pattern, case-sensitive, at most the
+          text_arg_chars of the profile). Each line then starts with its line number.
         - The tool reads at most the ci_log_bytes of the profile. The answer has at most the log_bytes of the
           profile, from the start of the selected lines.
         - truncated is true if ci_log_bytes stopped the read before the end of the log, or if log_bytes cut the
@@ -1083,11 +1118,13 @@ class ReadTools:
             the lines.
 
         Raises:
-            ToolError: the server has no Concourse; tail or start is less than 1; Concourse refuses the call
+            ToolError: the server has no Concourse; tail or start is less than 1; match has a wrong length;
+                Concourse refuses the call
                 or the log stream breaks. A failure of ktest-api (Concourse, the time) also gives a
                 ToolError with its message."""
         if self.ci is None:
             raise ToolError("the server has no Concourse")
+        check_match(match, self.profile.bounds.text_arg_chars)
         lines = bound(tail, self.profile.bounds.log_lines, "tail")
         if start is not None and start < 1:
             raise ToolError("start must be 1 or more")
@@ -1127,6 +1164,132 @@ class ReadTools:
 
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")  # a color or cursor code in a terminal log
+
+
+@dataclasses.dataclass(frozen=True)
+class LogQuery:
+    """The checked arguments of a log search of k8s_logs or node_container_logs (log_query()), and what the tool
+    asks of the source."""
+
+    tail: int  # the tail that the tool applies
+    since: datetime.datetime | None
+    until: datetime.datetime | None
+    match: str | None
+    context: int
+    source_tail: int | None  # the tail that the source gets: None for a scan (until or match)
+    max_bytes: int  # the bytes that the source sends: log_bytes, or log_scan_bytes for a scan
+
+
+def check_match(match: str | None, chars: int) -> None:
+    """Check the argument match of a tool: 1 to `chars` characters. Returns nothing.
+
+    Raises:
+        ToolError: match is empty or longer than chars."""
+    if match is not None and not 1 <= len(match) <= chars:
+        raise ToolError(f"match must have 1 to {chars} characters")
+
+
+def rfc3339(text: str, name: str) -> datetime.datetime:
+    """Read a time argument of a log tool: RFC 3339 with a zone, for example "2026-12-20T10:00:00Z".
+
+    Returns:
+        The time, with its zone.
+
+    Raises:
+        ToolError: the text is not such a time, or it has no zone."""
+    try:
+        found = datetime.datetime.fromisoformat(text)
+    except ValueError as e:
+        raise ToolError(f"{name} {text[:40]!r} is not a RFC 3339 time such as 2026-12-20T10:00:00Z") from e
+    if found.tzinfo is None:
+        raise ToolError(f"{name} {text[:40]!r} has no zone: add Z (UTC) or an offset such as +01:00")
+    return found
+
+
+def log_query(
+    bounds: "Bounds",
+    tail: int | None,
+    since: str | None,
+    until: str | None,
+    match: str | None,
+    context: int | None,
+) -> LogQuery:
+    """Check the arguments of a log search and select what the tool asks of the source.
+
+    Returns:
+        The LogQuery.
+
+    Raises:
+        ToolError: tail is less than 1; since or until is not a RFC 3339 time with a zone; match has a wrong
+            length; context is given without match, or is not 0 to bounds.log_context."""
+    size = bound(tail, bounds.log_lines, "tail")
+    check_match(match, bounds.text_arg_chars)
+    if context is not None and match is None:
+        raise ToolError("context needs match")
+    if context is not None and not 0 <= context <= bounds.log_context:
+        raise ToolError(f"context must be 0 to {bounds.log_context}")
+    scan = until is not None or match is not None
+    return LogQuery(
+        tail=size,
+        since=rfc3339(since, "since") if since is not None else None,
+        until=rfc3339(until, "until") if until is not None else None,
+        match=match,
+        context=context or 0,
+        source_tail=None if scan else size,
+        max_bytes=bounds.log_scan_bytes if scan else bounds.log_bytes,
+    )
+
+
+def log_groups(lines: list[LogLine], match: str, context: int, tail: int) -> list[list[LogLine]]:
+    """Select the last `tail` lines that contain match, each with `context` lines before and after it. Two
+    groups that overlap or touch become one group.
+
+    Returns:
+        The groups, in the order of the lines.
+
+    Raises:
+        Nothing."""
+    hits = [i for i, line in enumerate(lines) if match in line.text][-tail:]
+    spans: list[list[int]] = []
+    for i in hits:
+        lo, hi = max(0, i - context), min(len(lines), i + context + 1)
+        if spans and lo <= spans[-1][1]:
+            spans[-1][1] = hi
+        else:
+            spans.append([lo, hi])
+    return [lines[lo:hi] for lo, hi in spans]
+
+
+def log_answer(found: Items[LogLine] | None, q: LogQuery, log_bytes: int) -> dict[str, Any] | None:
+    """Make the answer of k8s_logs and node_container_logs: filter the lines by since and until (to the
+    microsecond), select the tail or the matches with their context, and cut the text to log_bytes (the
+    start stays, as in ci_build_log). Each line starts with its time.
+
+    Returns:
+        {tail, truncated, text}, or None if found is None. truncated is True if the source cut the log
+        (log_bytes, or log_scan_bytes for a scan) or if log_bytes cut the text.
+
+    Raises:
+        Nothing."""
+    if found is None:
+        return None
+    lines = [
+        line
+        for line in found
+        if (q.since is None or line.time >= q.since) and (q.until is None or line.time <= q.until)
+    ]
+    groups = log_groups(lines, q.match, q.context, q.tail) if q.match is not None else [lines[-q.tail :]]
+    text = "\n--\n".join("\n".join(f"{log_stamp(line.time)} {line.text}" for line in g) for g in groups if g)
+    data = text.encode()
+    cut = len(data) > log_bytes
+    if cut:
+        text = data[:log_bytes].decode(errors="ignore")
+    return {"tail": q.tail, "truncated": found.truncated or cut, "text": text}
+
+
+def log_stamp(when: datetime.datetime) -> str:
+    """Write the time of a log line: RFC 3339 in UTC, to the microsecond. Returns the text. Raises nothing."""
+    return when.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def device_row(device: Device, interfaces: dict[str, Interface]) -> dict[str, Any]:
@@ -1317,7 +1480,8 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
 - Services, their state and their start order: node_units (the times are seconds since the boot).
 - Processes, their state and command line: node_processes.
 - Logs: node_journal for systemd units, kernel=true for the kernel (dmesg), boot=-1 for the boot before;
-  k8s_logs for a pod, previous=true for the container before a restart.
+  k8s_logs for a pod, previous=true for the container before a restart. A search in a log (k8s_logs,
+  node_container_logs, node_journal): match, and since/until; context gives the lines around a match.
 - First checks: k8s_nodes and k8s_events for the cluster; node_kernel_problems, node_journal_boots, node_resources,
   node_filesystems and node_certificates for a node. Times are Unix seconds unless a tool tells else.
 - Network: node_interfaces, node_link (one interface, VXLAN settings), node_routes, node_route_rules, node_sockets,

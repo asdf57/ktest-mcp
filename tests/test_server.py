@@ -1,6 +1,7 @@
 """The MCP server: its profiles and tools, the values that they refuse, and the commands that they send."""
 
 import asyncio
+import datetime
 import json
 import dataclasses
 import inspect
@@ -19,13 +20,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from ktest_api.cri import Container
 from ktest_api.device import Device, Mlx
 from ktest_api.net import ProbeResult, TcState
-from ktest_api import Error, Event, FileContent, Items, Journal, JSONError, K8sNode, Limits, LogText, Refused
+from ktest_api import Error, Event, FileContent, Items, Journal, JSONError, K8sNode, Limits, LogLine, Refused
 from ktest_mcp.limits import NodeLocks, RateLimit
 from ktest_mcp import profiles
 from ktest_mcp.profiles import PROFILES, Bounds, Profile
 from ktest_mcp.redact import LAST_APPLIED, REMOVED, api_version, redact
 from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
-from ktest_mcp.pages import HEADER, PAGE_TOOL
+from ktest_mcp.pages import HEADER, PAGE_TOOL, Pager
 from ktest_mcp.probe import ProbeTools, probe_nodes
 from ktest_mcp.tools import ReadTools, ask, event_row, node_row, plain, quantity, sandbox_row, tool_names
 
@@ -35,6 +36,7 @@ PROBE_NAMES = set(tool_names(ProbeTools))
 # has no include_raw: systemctl Environment= and the journal field _CMDLINE can hold a secret.
 RAW_TOOLS = ("k8s_events", "k8s_nodes", "k8s_pods")
 READ = PROFILES["read"]
+T0 = datetime.datetime(2026, 12, 20, 10, 0, 0, tzinfo=datetime.UTC)
 DIAGNOSE = PROFILES["diagnose"]
 POD_ARGS = {"from_namespace": "env", "from_pod": "p", "to_namespace": "env", "to_pod": "p"}
 
@@ -196,7 +198,7 @@ COMMANDS: dict[str, list[list[str]]] = {
 API_CALLS: dict[str, list[tuple[str, str]]] = {
     "k8s_get": [("GET", "/api/v1/namespaces/ns/configmaps/cm")],
     "k8s_list": [("GET", "/api/v1/namespaces/ns/pods?limit=5000")],
-    "k8s_logs": [("GET", "/api/v1/namespaces/ns/pods/p/log?tailLines=200&limitBytes=1048577")],
+    "k8s_logs": [("GET", "/api/v1/namespaces/ns/pods/p/log?timestamps=true&tailLines=200&limitBytes=1048577")],
     "k8s_events": [("GET", "/api/v1/events?limit=5000")],
     "k8s_nodes": [("GET", "/api/v1/nodes?limit=5000")],
     "k8s_pods": [("GET", "/api/v1/pods?limit=5000")],
@@ -377,6 +379,8 @@ class ProfileTest(unittest.TestCase):
             "journal_entries": 1000,
             "log_lines": 200,
             "log_bytes": 1 << 20,
+            "log_scan_bytes": 16_777_216,
+            "log_context": 5,
             "ci_log_bytes": 200_000_000,
             "text_arg_chars": 200,
             "sysctl_names": 50,
@@ -551,6 +555,84 @@ class ReadOnlyWiredTest(SiteTestCase):
                 ReadTools(api, READ).node_file("w1", "/var/log/fifo")
 
 
+def log(*texts: str, start: int = 0) -> Items[LogLine]:
+    """Log lines one second apart from T0 + start seconds."""
+    return Items([LogLine(T0 + datetime.timedelta(seconds=start + i), t) for i, t in enumerate(texts)])
+
+
+def stamped(second: int, text: str) -> str:
+    return f"2026-12-20T10:00:{second:02d}.000000Z {text}"
+
+
+class LogSearchTest(unittest.TestCase):
+    """k8s_logs and node_container_logs: since, until, match and context (log_query and log_answer)."""
+
+    calls: dict[str, Any] = {}  # the arguments of the last log_lines call
+
+    def search(self, lines: Items[LogLine], **kwargs: Any) -> dict[str, Any]:
+        api = no_nodes()
+        api.k8s.log_lines.return_value = lines
+        out = ReadTools(api, READ).k8s_logs("ns", "p", **kwargs)
+        assert out is not None
+        self.calls = api.k8s.log_lines.call_args.kwargs
+        return out
+
+    def test_without_until_and_match_the_source_gets_tail_and_log_bytes(self) -> None:
+        out = self.search(log("a", "b", "c"), tail=2, since="2026-12-20T10:00:00.5Z")
+        self.assertEqual(out, {"tail": 2, "truncated": False, "text": stamped(1, "b") + "\n" + stamped(2, "c")})
+        self.assertEqual((self.calls["tail"], self.calls["max_bytes"]), (2, READ.bounds.log_bytes))
+        self.assertEqual(self.calls["since"], datetime.datetime(2026, 12, 20, 10, 0, 0, 500000, tzinfo=datetime.UTC))
+        self.assertEqual(self.search(log("a", "b"), since="2026-12-20T10:00:00.5Z")["text"], stamped(1, "b"))
+
+    def test_with_until_or_match_the_tool_scans(self) -> None:
+        self.search(log("a"), until="2026-12-20T10:00:05Z")
+        self.assertEqual((self.calls["tail"], self.calls["max_bytes"]), (None, READ.bounds.log_scan_bytes))
+        self.search(log("a"), match="a")
+        self.assertEqual((self.calls["tail"], self.calls["max_bytes"]), (None, 16_777_216))
+
+    def test_until_is_a_filter_with_lines_out_of_order(self) -> None:
+        lines = log("a", "b", "c", "d")
+        late = Items([lines[0], lines[3], lines[1], lines[2]])  # d is after until, and b and c come after d
+        out = self.search(late, until="2026-12-20T10:00:02+00:00")
+        self.assertEqual(out["text"].splitlines(), [stamped(0, "a"), stamped(1, "b"), stamped(2, "c")])  # not a stop
+        utc_plus_one = self.search(lines, since="2026-12-20T11:00:01+01:00", until="2026-12-20T11:00:02+01:00")
+        self.assertEqual(utc_plus_one["text"].splitlines(), [stamped(1, "b"), stamped(2, "c")])
+
+    def test_match_keeps_the_newest_tail_matches(self) -> None:
+        out = self.search(log("x 1", "y", "x 2", "x 3"), match="x", tail=2)
+        self.assertEqual(out["text"].splitlines(), [stamped(2, "x 2"), stamped(3, "x 3")])
+        self.assertEqual(self.search(log("X"), match="x")["text"], "")  # case-sensitive
+
+    def test_context_groups_merge_and_have_separators(self) -> None:
+        texts = ["0", "1", "hit 2", "3", "4", "hit 5", "6", "7", "8", "9", "10", "hit 11", "12"]
+        out = self.search(log(*texts), match="hit", context=1)
+        self.assertEqual(
+            out["text"].splitlines(),
+            [stamped(i, texts[i]) for i in (1, 2, 3)]  # touches the next group: 3 and 4 are next to each other
+            + [stamped(i, texts[i]) for i in (4, 5, 6)]
+            + ["--"]
+            + [stamped(i, texts[i]) for i in (10, 11, 12)],
+        )
+        overlap = self.search(log("hit 0", "1", "hit 2", "3"), match="hit", context=2)["text"].splitlines()
+        self.assertEqual(overlap, [stamped(i, t) for i, t in enumerate(["hit 0", "1", "hit 2", "3"])])  # no marker
+        zero = self.search(log("hit 0", "1", "hit 2"), match="hit", context=0)["text"].splitlines()
+        self.assertEqual(zero, [stamped(0, "hit 0"), "--", stamped(2, "hit 2")])
+
+    def test_truncated_by_the_scan_or_by_log_bytes(self) -> None:
+        scan = Items(log("hit"), truncated=True)
+        self.assertTrue(self.search(scan, match="hit")["truncated"])
+        big = log(*[f"hit {i} " + "x" * 10_000 for i in range(300)])
+        out = self.search(big, match="hit", tail=200)
+        self.assertTrue(out["truncated"])  # 200 matches of 10 KB: more than log_bytes
+        self.assertLessEqual(len(out["text"].encode()), READ.bounds.log_bytes)
+        self.assertIn(" hit 100 ", out["text"].splitlines()[0])  # the newest 200 matches, from their start
+
+    def test_the_hint_of_a_cut_scan(self) -> None:
+        p = Pager(READ.bounds)
+        reply = p.reply("k8s_logs", {"tail": 200, "truncated": True, "text": "x" * 100 + "\n" + "y" * 30000})
+        self.assertIn("the scan stopped before the end of the log: give a later since", reply.text)
+
+
 class ServerTest(unittest.TestCase):
     def test_ci_log_without_color_codes_and_only_the_tail(self) -> None:
         ci = mock.Mock()
@@ -667,10 +749,10 @@ class ServerTest(unittest.TestCase):
 
 
 class RefusalTest(unittest.TestCase):
-    def test_journal_text_is_literal(self) -> None:
+    def test_journal_match_is_literal(self) -> None:
         api = mock.Mock()
         api.node.return_value.journal.entries.return_value = Journal()
-        ReadTools(api, READ).node_journal("n1", text="a.b (c)")
+        ReadTools(api, READ).node_journal("n1", match="a.b (c)")
         self.assertEqual(api.node.return_value.journal.entries.call_args.kwargs["grep"], r"a\.b\ \(c\)")
 
     def test_tail_is_tail_in_node_journal_and_node_kernel_problems(self) -> None:
@@ -699,7 +781,16 @@ class RefusalTest(unittest.TestCase):
     def test_limits_of_the_tools(self) -> None:
         tools = ReadTools(mock.Mock(), READ, ci=mock.Mock())
         wrong: list[tuple[str, dict[str, Any]]] = [
-            ("node_journal", {"node": "n1", "text": "x" * 201}),
+            ("node_journal", {"node": "n1", "match": "x" * 201}),
+            ("node_journal", {"node": "n1", "match": ""}),
+            ("k8s_logs", {"namespace": "ns", "pod": "p", "match": "x" * 201}),
+            ("node_container_logs", {"node": "n1", "container": "c1", "match": "x" * 201}),
+            ("ci_build_log", {"pipeline": "p", "job": "j", "build_number": 1, "match": "x" * 201}),
+            ("k8s_logs", {"namespace": "ns", "pod": "p", "context": 2}),  # context needs match
+            ("k8s_logs", {"namespace": "ns", "pod": "p", "match": "x", "context": 6}),
+            ("k8s_logs", {"namespace": "ns", "pod": "p", "match": "x", "context": -1}),
+            ("k8s_logs", {"namespace": "ns", "pod": "p", "since": "2026-12-20 10:00:00"}),  # no zone
+            ("node_container_logs", {"node": "n1", "container": "c1", "until": "yesterday"}),
             ("node_journal", {"node": "n1", "tail": 0}),
             ("node_kernel_problems", {"node": "n1", "tail": -1}),
             ("k8s_logs", {"namespace": "ns", "pod": "p", "tail": 0}),
@@ -879,9 +970,12 @@ class LimitTest(unittest.TestCase):
         api = no_nodes()
         api.k8s.list.return_value = Items([{"kind": "Pod"}], truncated=True)
         self.assertTrue(ReadTools(api, READ).k8s_list("Pod", "ns")["truncated"])
-        api.k8s.logs.return_value = LogText("abc", True)
-        self.assertEqual(ReadTools(api, READ).k8s_logs("ns", "p"), {"tail": 200, "truncated": True, "text": "abc"})
-        api.k8s.logs.return_value = None
+        api.k8s.log_lines.return_value = Items([LogLine(T0, "abc")], truncated=True)
+        self.assertEqual(
+            ReadTools(api, READ).k8s_logs("ns", "p"),
+            {"tail": 200, "truncated": True, "text": "2026-12-20T10:00:00.000000Z abc"},
+        )
+        api.k8s.log_lines.return_value = None
         self.assertIsNone(ReadTools(api, READ).k8s_logs("ns", "p"))
 
 
@@ -1135,6 +1229,16 @@ class NewReadToolTest(SiteTestCase):
             server = build("read", READ, self.t)
         with self.assertLogs("ktest_mcp"), self.assertRaisesRegex(ToolError, "cpu.*memory"):
             call(server, "k8s_top_pods", {"sort": "disk"})  # the server checks the Literal
+
+    def test_a_log_search_reads_without_tail(self) -> None:
+        read = ReadTools(self.t, READ)
+        self.assertEqual(
+            read.node_container_logs("w1", "c1", match="x", context=1), {"tail": 200, "truncated": False, "text": ""}
+        )
+        scan = ["crictl", "logs", "--timestamps", "--since", "2026-12-20T10:00:00Z", "--limit-bytes", "16777217", "c1"]
+        self.log.write_text("")
+        read.node_container_logs("w1", "c1", since="2026-12-20T11:00:00.9+01:00", until="2026-12-20T10:05:00Z")
+        self.assertEqual(self.remote_argv(), [SUDO + scan])
 
     def test_kernel_cmdline_apt_history_and_workloads(self) -> None:
         read = ReadTools(self.t, READ)

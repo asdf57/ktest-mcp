@@ -159,6 +159,8 @@ The two profiles have the same limits and the same bounds.
 | `bounds.journal_entries` | 1000 | 1000 |
 | `bounds.log_lines` | 200 | 200 |
 | `bounds.log_bytes` | 1 MiB | 1 MiB |
+| `bounds.log_scan_bytes` | 16 MiB (16777216) | 16 MiB (16777216) |
+| `bounds.log_context` | 5 | 5 |
 | `bounds.ci_log_bytes` | 200 MB (200000000) | 200 MB (200000000) |
 | `bounds.text_arg_chars` | 200 | 200 |
 | `bounds.sysctl_names` | 50 | 50 |
@@ -276,11 +278,11 @@ The tools give the bound to ktest-api as a size parameter, so less data comes fr
 
 | Tool | Size argument | Bound (`Bounds`) | Filters |
 |------|---------------|------------------|---------|
-| `node_journal` | `tail` | `journal_entries` | `units`, `text`, `boot`, `since`, `until`, `priority`, `kernel` |
+| `node_journal` | `tail` | `journal_entries` | `units`, `match`, `boot`, `since`, `until`, `priority`, `kernel` |
 | `node_kernel_problems` | `tail` | `journal_entries` | `boot` |
 | `node_file` | - | `file_bytes` | `path` |
 | `node_resources` | - | `file_bytes` (each file) | - |
-| `node_container_logs` | `tail` | `log_lines`, and `log_bytes` for the bytes | `container` |
+| `node_container_logs` | `tail` | `log_lines`, `log_bytes`; `log_scan_bytes` and `log_context` for a search | `container`, `since`, `until`, `match`, `context` |
 | `node_containers` | - | - | `state`, `pod`, `name` |
 | `node_sandboxes` | - | - | `namespace`, `state` |
 | `node_images` | - | - | `name` |
@@ -293,7 +295,7 @@ The tools give the bound to ktest-api as a size parameter, so less data comes fr
 | `k8s_workloads` | `limit` | `list_items` | `kind`, `namespace` |
 | `k8s_top_nodes` | - | `list_items` (the nodes) | - |
 | `k8s_top_pods` | `limit` (after the sort) | `list_items` (the nodes, and the pods) | `node`, `namespace` |
-| `k8s_logs` | `tail` | `log_lines`, and `log_bytes` for the bytes | `container`, `previous` |
+| `k8s_logs` | `tail` | `log_lines`, `log_bytes`; `log_scan_bytes` and `log_context` for a search | `container`, `previous`, `since`, `until`, `match`, `context` |
 | `ci_build_log` | `tail` | `log_lines`, and `ci_log_bytes` for the bytes that it reads | `attempt`, `start`, `match` |
 
 Other arguments select a part of the answer:
@@ -305,10 +307,29 @@ Other arguments select a part of the answer:
 - `sort` (`k8s_top_pods`): `"cpu"` (the default) or `"memory"`. Another value is an error.
 - `start` (`ci_build_log`): `tail` lines from the line `start`, not the last lines.
 
+### A search in a log
+
+`k8s_logs` and `node_container_logs` have the same search arguments.
+Each line of the answer starts with its time (RFC 3339, UTC, to the microsecond).
+
+- `since` and `until`: RFC 3339 times with a zone, for example `2026-12-20T10:00:00Z`.
+  The tool compares the times to the microsecond. A time without a zone is an error.
+- `match`: only the lines that contain this text (plain text, case-sensitive).
+- `context`: with `match`, also this many lines before and after each match (0 to `log_context`).
+  Without `match`, `context` is an error.
+  Groups that overlap or touch become one group. A line `--` separates two groups.
+- Without `until` and `match`, the source gets `tail`, `since` and `log_bytes`, as before.
+- With `until` or `match`, the tool scans:
+  - The source sends at most `log_scan_bytes` from `since` on. It gets no `tail`.
+  - The tool filters `since` and `until`. `until` is a filter: it never stops the read.
+  - The tool keeps the newest `tail` lines (with `match`: the newest `tail` matches).
+  - The tool cuts the text to `log_bytes` and keeps its start, as `ci_build_log` does.
+- `truncated` is `true` if `log_scan_bytes` or `log_bytes` cut the log.
+
 The other tools give small answers. They have no size argument.
 
-`text_arg_chars` bounds each free-text argument: `text` of `node_journal`, and `name` of `node_processes`,
-`node_images` and `node_modules`.
+`text_arg_chars` bounds each free-text argument: `match` of `node_journal`, `k8s_logs`, `node_container_logs` and
+`ci_build_log`, and `name` of `node_processes`, `node_images` and `node_modules`.
 A longer value is an error.
 
 ### The rate limit
@@ -508,7 +529,7 @@ The profile `diagnose` has the read tools and the probe tools.
 ### On a node
 
 - `nodes`: the nodes of the site. Start here.
-- `node_journal`: the journal and the kernel log, by unit, time range, text or priority.
+- `node_journal`: the journal and the kernel log, by unit, time range, match (a text) or priority.
 - `node_kernel_problems`: the common kernel problems (hung tasks, OOM kills, Oops, lockups, I/O errors).
 - `node_journal_boots`: the boots in the journal.
 - `node_resources`: the memory, the load and the pressure.
@@ -701,7 +722,9 @@ The hint has one or more parts:
 - Most tools: "Narrow with <the filters of the tool> first; or call result_page(cursor, page)".
 - `k8s_events`: "Narrow with namespace or object_name".
 - `truncated` (from `limit` or `max_bytes`): "truncated: the source has more; narrow the filters".
-- `k8s_logs`, `node_container_logs` with `truncated`: "the newest lines are missing: give a smaller tail".
+- `k8s_logs`, `node_container_logs` with `truncated`: "the newest lines are missing: give a smaller tail; with
+  until or match, the scan stopped before the end of the log: give a later since".
+  The answer does not tell which bound cut it, so the hint tells both.
 - `ci_build_log` with `truncated`: "the log is longer than the bound; these lines are not the end of the build".
 - A tool with `tail`, when the answer has `tail` entries or lines:
   "the newest N entries; older data can exist: use until= or a larger tail" (`until=` only for `node_journal`).
@@ -867,7 +890,7 @@ Thus the allowed file paths are narrow, and the agent sees only what the SSH use
 The bounds apply where the data is, so less data comes to the server:
 
 - `journalctl -n` for the journal,
-- `crictl logs --tail --limit-bytes` for a container log,
+- `crictl logs --since --tail --limit-bytes` for a container log,
 - the `limit` of an API list,
 - the `limitBytes` of a pod log,
 - `head -c` for a file.
@@ -881,6 +904,7 @@ Thus these answers have the field `truncated`:
 
 - `k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods`: the API has more objects than `limit`.
 - `k8s_logs`, `node_container_logs`: the log is longer than `bounds.log_bytes`.
+  With `until` or `match`: also the log after `since` is longer than `bounds.log_scan_bytes`.
 - `node_file`: the file is longer than `bounds.file_bytes`.
 - `ci_build_log`: the build log is longer than `bounds.ci_log_bytes`, or the selected lines are longer than
   `bounds.log_bytes`. The lines are then not the end of the build.

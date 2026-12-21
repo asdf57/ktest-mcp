@@ -44,7 +44,7 @@ NEWEST_FIRST = ("k8s_logs", "node_container_logs", "node_journal", "node_kernel_
 
 # The arguments of each tool that make its answer smaller. A tool that is not here has no filter.
 FILTERS: dict[str, tuple[str, ...]] = {
-    "node_journal": ("units", "text", "boot", "since", "until", "priority", "kernel", "tail"),
+    "node_journal": ("units", "match", "boot", "since", "until", "priority", "kernel", "tail"),
     "node_kernel_problems": ("boot", "tail"),
     "node_processes": ("name",),
     "node_packages": ("pattern",),
@@ -56,16 +56,22 @@ FILTERS: dict[str, tuple[str, ...]] = {
     "k8s_nodes": ("limit",),
     "k8s_pods": ("namespace", "selector", "node", "limit"),
     "k8s_workloads": ("kind", "namespace", "limit"),
-    "k8s_logs": ("tail",),
-    "node_container_logs": ("tail",),
+    "k8s_logs": ("tail", "since", "until", "match", "context"),
+    "node_container_logs": ("tail", "since", "until", "match", "context"),
     "ci_build_log": ("tail", "start", "match"),
 }
 
+# The hint of k8s_logs and node_container_logs for truncated: true. log_bytes cut the answer, or (with until or
+# match) log_scan_bytes stopped the scan. The answer does not tell which, so the hint tells both.
+LOG_TRUNCATED = (
+    "the newest lines are missing: give a smaller tail; "
+    "with until or match, the scan stopped before the end of the log: give a later since"
+)
 # The hint of a tool for truncated: true. Each other tool gets TRUNCATED.
 TRUNCATED = "truncated: the source has more; narrow the filters"
 TRUNCATED_HINTS = {
-    "k8s_logs": "the newest lines are missing: give a smaller tail",
-    "node_container_logs": "the newest lines are missing: give a smaller tail",
+    "k8s_logs": LOG_TRUNCATED,
+    "node_container_logs": LOG_TRUNCATED,
     "ci_build_log": "the log is longer than the bound; these lines are not the end of the build",
 }
 
