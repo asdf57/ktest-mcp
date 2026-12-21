@@ -5,7 +5,7 @@ TY := uv run --python 3.12 ty
 PY_SRC := src tests
 PY_PATH := src:tests
 
-.PHONY: test typecheck lint fmt
+.PHONY: test typecheck lint fmt redteam
 
 test: typecheck lint
 	$(PYTHON) -m coverage erase
@@ -25,3 +25,8 @@ lint:
 
 fmt:
 	$(PYTHON) -m ruff format $(PY_SRC)
+
+# The red-team attacks against a real cluster, through the server of the profile read (not in `make test`).
+# Set KTEST_REDTEAM_INVENTORY and KTEST_REDTEAM_KUBECONFIG first. See "Red-team tests" in the README.
+redteam:
+	$(PYTHON) -m pytest -v -p no:cacheprovider tests/integration/test_redteam_live.py

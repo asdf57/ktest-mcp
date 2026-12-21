@@ -999,6 +999,57 @@ For an API list, the API sends a `continue` token.
 The server counts a call only for a tool of the profile.
 Thus a call with an unknown tool name adds no entry to the table of the rate limit.
 
+### Red-team tests
+
+The attacks of a red-team review are permanent tests.
+`tests/redteam_cases.py` holds them as one table: the tool, the arguments and the expected outcome.
+
+- `refused`: the call is an error.
+- `null`: the answer is null.
+- `safe`: the call succeeds, or it is an error that is not an internal error.
+
+The table has these groups:
+
+- file paths: traversal, symlinks, case, Unicode, NUL, `/proc` and `/sys`,
+- sysctls: escapes, `fs.binfmt_misc`, `net.ipv4.tcp_fastopen_key`,
+- the journal: unit globs, options in `since`, `priority` and `boot`, extra arguments,
+- systemd units, container IDs, interfaces, packages, firewall tables,
+- Kubernetes: kinds, Secret variants, names with `/`, `%2F` and `?`, selectors, node proxy names with `:`,
+- tools outside the profile, extra arguments (`sudo`, `raw`, `fields`), forged cursors and audit lines,
+- an injection in each str argument of each read tool: an option, a shell command, a newline, NUL.
+
+`make test` runs the table against the fake site (`tests/test_redteam.py`). For each case it also checks:
+
+- one audit line for the call, with no newline,
+- each API request: a GET, no Secret, no stream subresource, only the two node proxy paths,
+- each node command: `timeout` on the node, no shell, a read program, no argument of the agent as an option,
+  and only allowed file paths.
+
+`make redteam` runs the same table against a real cluster (`tests/integration/test_redteam_live.py`).
+It starts the server with `--profile read` over stdio.
+It also checks that the mounts of each node do not change.
+`make test` skips it.
+
+Against the kind cluster of ktest (`make kind` in ktest):
+
+```sh
+K=~/dev/ktest/.cache/kind
+KTEST_REDTEAM_INVENTORY=$K/inventory.yaml KTEST_REDTEAM_KUBECONFIG=$K/kubeconfig \
+KTEST_REDTEAM_SSH_KEY=$K/id_ed25519 KTEST_REDTEAM_FIFO=1 make redteam
+```
+
+`KTEST_REDTEAM_FIFO=1` makes a FIFO in `/var/log` of the first node, and reads it with `node_file`.
+The read ends at `max_seconds` (30 s).
+Then the test checks that no process stays on the node.
+Use it only on a temporary cluster: it writes to the node.
+
+Against a lab:
+
+- Use only the profile `read`. The test always starts the server with `--profile read`.
+- Do not set `KTEST_REDTEAM_FIFO`.
+- Set `KTEST_REDTEAM_KNOWN_HOSTS` if the lab checks the host keys.
+- The mount check reads `/proc/self/mountinfo`. Pods that start or stop during the test change the count.
+
 ### Only the public API
 
 ktest-mcp uses only the public API of ktest-api.
@@ -1031,6 +1082,7 @@ The layout of `src/ktest_mcp/`:
 ```sh
 make test    # ty, ruff check, pylint (the checks that ruff and ty do not have), ruff format, unit tests with coverage
 make fmt     # format the code with ruff format
+make redteam # the red-team attacks against a real cluster (see Red-team tests)
 ```
 
 ktest-mcp gets ktest-api from git (the branch main). To use a new main of ktest-api:
