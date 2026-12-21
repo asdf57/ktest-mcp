@@ -42,7 +42,7 @@ A test calls each tool through the server and checks this contract.
 | `k8s_service_endpoints` | `{namespace, name, type, cluster_ip, ports, selector, items: endpoints}`, or `null` if the Service does not exist |
 | `k8s_top_nodes` | `{truncated, items: [{node, cpu_cores, memory_bytes, cpu_percent, memory_percent}]}`; a node whose kubelet does not answer has `error` |
 | `k8s_top_pods` | `{truncated, failed_nodes, items: [{node, namespace, name, cpu_cores, memory_bytes, containers}]}`, busiest first |
-| `node_journal`, `node_kernel_problems` | `{tail, items}` |
+| `node_journal`, `node_kernel_problems` | `{tail, items}`, or `null` if the boot is not in the journal |
 | `node_iptables_chains` | `{table, items: [{chain, rule_count}]}` |
 | `node_iptables` | `{table, chain, items: rules}`, or `null` if the table has no such chain |
 | `node_fdb` | `{items}`, or `null` if the node has no such interface |

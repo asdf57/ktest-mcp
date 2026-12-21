@@ -109,7 +109,7 @@ class ReadTools:
         priority: str | None = None,
         kernel: bool = False,
         tail: int | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         """The journal entries of a node. units: exact unit names, no globs; leave out units for all units.
         boot: 0 is the current boot, -1 the previous, null all boots.
         since/until: a journalctl time ("-10m", "2026-12-15 10:00:00").
@@ -122,7 +122,7 @@ class ReadTools:
 
         Returns:
             tail: the tail that the tool applied. items: the entries that the node sent, oldest first. They
-            are empty if nothing matches or the boot is not in the journal.
+            are empty if nothing matches. null if the boot is not in the journal.
 
         Raises:
             ToolError: the node is not in the site; units is []; match is empty, longer than the
@@ -143,6 +143,8 @@ class ReadTools:
             kernel=kernel,
             tail=size,
         )
+        if j is None:
+            return None
         return {"tail": size, "items": as_dicts(j.entries)}
 
     def node_file(self, node: str, path: str) -> dict[str, Any] | None:
@@ -218,7 +220,7 @@ class ReadTools:
         events = ask(self._node(node).dpkg.history, since=start, package=package)
         return {"items": [apt_row(e) for e in events]}
 
-    def node_kernel_problems(self, node: str, boot: int | None = 0, tail: int | None = None) -> dict[str, Any]:
+    def node_kernel_problems(self, node: str, boot: int | None = 0, tail: int | None = None) -> dict[str, Any] | None:
         """A short form for common kernel problems: hung tasks, OOM kills, Oops and BUG, lockups,
         segfaults, disk I/O errors, a full conntrack table. boot: 0 is the current boot, -1 the previous,
         null all boots. For other messages, or the messages around one, use node_journal with kernel=true
@@ -228,13 +230,15 @@ class ReadTools:
 
         Returns:
             tail: the tail that the tool applied. items: the entries that the node sent, oldest first. They are
-            empty if there is no problem.
+            empty if there is no problem. null if the boot is not in the journal.
 
         Raises:
             ToolError: the node is not in the site; tail is less than 1. A failure of ktest-api (SSH, a
                 command, the time) also gives a ToolError with its message."""
         size = bound(tail, self.profile.bounds.journal_entries, "tail")
         j = ask(self._node(node).journal.kernel_problems, boot=boot, tail=size)
+        if j is None:
+            return None
         return {"tail": size, "items": as_dicts(j.entries)}
 
     def node_journal_boots(self, node: str) -> dict[str, Any]:

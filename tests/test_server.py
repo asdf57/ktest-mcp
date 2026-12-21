@@ -907,6 +907,15 @@ class RefusalTest(unittest.TestCase):
         self.assertNotIn("keep", journal.entries.call_args.kwargs)
         self.assertEqual(journal.kernel_problems.call_args.kwargs, {"boot": 0, "tail": 4})
 
+    def test_the_journal_tools_give_null_for_a_boot_that_is_not_in_the_journal(self) -> None:
+        api = mock.Mock()
+        journal = api.node.return_value.journal
+        journal.entries.return_value = None
+        journal.kernel_problems.return_value = None
+        tools = ReadTools(ToolContext(api, READ, None))
+        self.assertIsNone(tools.node_journal("n1", boot=-9))
+        self.assertIsNone(tools.node_kernel_problems("n1", boot=-9))
+
     def test_no_secrets_from_kubernetes(self) -> None:
         api = mock.Mock()
         for kind in ("Secret", "secret", "v1/Secret"):
