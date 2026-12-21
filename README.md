@@ -9,6 +9,7 @@ It gives an agent tools for a Kubernetes site:
 
 The server only reads.
 It has no tool that changes the site.
+The profile `diagnose` also sends test packets between two pods. A probe changes no state.
 
 ktest-mcp uses [ktest-api](https://github.com/asdf57/ktest-api), as [ktest](https://github.com/asdf57/ktest) does.
 It uses only the public API of ktest-api.
@@ -64,7 +65,7 @@ Concourse (only for the tool `ci_build_log`):
 
 The profile:
 
-- `--profile NAME`: the profile. Today the only profile is `read` (the default).
+- `--profile NAME`: the profile: `read` (the default) or `diagnose`. See [Profiles](#profiles).
 
 HTTP:
 
@@ -111,7 +112,8 @@ The server refuses an argument that the tool does not have, before the call.
 Thus a long value cannot push the other arguments out of the line.
 
 At start, the server writes the profile and the count of its tools to stderr.
-For example: `profile read: 20 tools (20 read)` (without a Concourse).
+For example: `profile read: 28 tools (28 read)` (without a Concourse),
+or `profile diagnose: 30 tools (28 read, 2 probe)`.
 
 ## Profiles
 
@@ -130,24 +132,29 @@ A profile has these settings:
 - `rate_limit`: the most calls of each tool in each minute (a sliding window of 60 seconds). `None` is no limit.
 - `ci_log_bytes`: the most bytes of a build log that `ci_build_log` reads.
 
-### The profile `read`
+### The profiles `read` and `diagnose`
 
-Today `read` is the only profile.
+There are two profiles:
 
-| Setting | `read` |
-|---------|--------|
-| `tools` | the read tools (`ReadTools`) |
-| `limits.read_only` | `True` |
-| `limits.kinds` | the kinds of `k8s_get` and `k8s_list` (no Secret) |
-| `limits.allowed_file_paths` | see the list below |
-| `limits.allowed_certificate_paths` | the certificates of kubeadm and of the kubelet (see below) |
-| `limits.max_file_bytes` | 65536 |
-| `limits.max_items` | 500 |
-| `limits.max_entries` | 1000 |
-| `limits.max_log_bytes` | 1 MiB |
-| `limits.max_seconds` | 30 |
-| `rate_limit` | `None` (no rate limit) |
-| `ci_log_bytes` | 200 MB (200000000) |
+- `read`: the read tools. They change nothing.
+- `diagnose`: the read tools and the probe tools. A probe sends test packets between two pods. It changes no state.
+
+The two profiles have the same limits.
+
+| Setting | `read` | `diagnose` |
+|---------|--------|------------|
+| `tools` | the read tools (`ReadTools`) | the read tools and the probe tools (`ReadTools`, `ProbeTools`) |
+| `limits.read_only` | `True` | `True` |
+| `limits.kinds` | the kinds of `k8s_get` and `k8s_list` (no Secret) | the same |
+| `limits.allowed_file_paths` | see the list below | the same |
+| `limits.allowed_certificate_paths` | the certificates of kubeadm and of the kubelet (see below) | the same |
+| `limits.max_file_bytes` | 65536 | 65536 |
+| `limits.max_items` | 500 | 500 |
+| `limits.max_entries` | 1000 | 1000 |
+| `limits.max_log_bytes` | 1 MiB | 1 MiB |
+| `limits.max_seconds` | 30 | 30 |
+| `rate_limit` | `None` (no rate limit) | `None` (no rate limit) |
+| `ci_log_bytes` | 200 MB (200000000) | 200 MB (200000000) |
 
 With `read_only`, each write action of ktest-api raises `Refused` before anything goes out.
 The Kubernetes client also refuses each request that is not a GET.
@@ -236,7 +243,8 @@ The certificate paths are separate from the file paths:
 - `max_file_bytes`: the most bytes of a file in one answer of `node_file`.
 - `max_items`: the most objects in one answer of `k8s_list`, `k8s_events`, `k8s_nodes` and `k8s_pods`.
 - `max_entries`: the most journal entries in one answer of `node_journal` and `node_kernel_problems`.
-- `max_log_bytes`: the most bytes of a pod log in one answer of `k8s_logs`.
+- `max_log_bytes`: the most bytes of a container log in one answer of `k8s_logs` and `node_container_logs`.
+  For `node_container_logs`, the bytes include the time of each line.
 - `max_seconds`: the longest time of each node command and each Kubernetes request.
 
 The limit arguments of the tools are `max_items` and `max_entries`:
@@ -250,13 +258,14 @@ The limit arguments of the tools are `max_items` and `max_entries`:
 Other arguments select a part of the answer. The profile has no limit for them:
 
 - `keep` (`node_kernel_problems`): the answer holds only the first `keep` entries. `matched` counts each entry.
-- `tail` (`k8s_logs`): the last lines of the log.
+- `tail` (`k8s_logs`, `node_container_logs`): the last lines of the log.
+- `interface` (`node_neighbors`): only the entries of that interface.
 - `max_rules` (`node_iptables`): the first rules of a chain.
 - `lines`, `start` and `match` (`ci_build_log`): the lines of the build log.
 
 ### The rate limit
 
-The rate limit is off in the profile `read`.
+The rate limit is off in the profiles `read` and `diagnose`.
 There is no command line option for it.
 To set it, give `rate_limit` a number in `profiles.py`.
 
@@ -345,6 +354,11 @@ Then ask questions in plain words. Examples:
 - "How many processes run on zima, and are any in the state D or Z?"
 - "The CI job deploy-web failed. Read its build log and find the cause in the cluster."
 - "Read the Secret of the ServiceAccount default." The agent must tell you that it cannot.
+- "Which process listens on port 10250 on beelink?"
+- "Does flannel.1 on beelink have an FDB entry for each other node? Compare it with the neighbor table."
+- "Which NICs, drivers and firmware do the nodes have? Is NTP in sync on each node?"
+- With the profile `diagnose`: "Can the pod a reach the pod b? Which interface does the traffic leave and enter?
+  Is the path MTU 1450?"
 
 ## Run the server in a container
 
@@ -416,7 +430,7 @@ ktest-mcp --inventory /etc/ktest-mcp/inventory.yaml --ssh-key /etc/ktest-mcp/ssh
   --token-file /run/secrets/ktest-mcp-token --profile "${PROFILE:-read}"
 ```
 
-- `PROFILE` selects the profile: `read` (the default).
+- `PROFILE` selects the profile: `read` (the default) or `diagnose`.
 - To use other options, give the full command after the image name.
 - If the clients use a name for the server, add `--allowed-host <name>`.
 
@@ -438,6 +452,7 @@ Then the agent can go around the server.
 
 The profile `read` has the read tools.
 They read data and change nothing.
+The profile `diagnose` has the read tools and the probe tools.
 
 ### On a node
 
@@ -452,9 +467,17 @@ They read data and change nothing.
 - `node_processes`: the processes and their states.
 - `node_packages`: the dpkg packages.
 - `node_units`: the systemd units and their start order.
+- `node_facts`: the hostname, the OS, the kernel, the CPUs, the memory, the uptime, and the sync and the offset of the clock.
+- `node_devices`: the NICs: the devices behind the interfaces, their drivers and their firmware (ethtool -i).
 - `node_interfaces`: the network interfaces.
+- `node_link`: one network interface, with its VXLAN settings (the VNI, the port, the local address, the underlay device).
+- `node_routes`: the IPv4 routes of the main table, and the policy rules.
+- `node_sockets`: the listening TCP and UDP sockets, with their processes.
+- `node_neighbors`: the neighbor table (ARP and NDP).
+- `node_fdb`: the FDB of a bridge or a vxlan interface. For Flannel: the remote node of each VTEP MAC.
 - `node_iptables`: the iptables rules.
 - `node_containers`: the containers of the container runtime.
+- `node_container_logs`: the log of a container from the container runtime (crictl), also when the API server is down.
 
 ### In the cluster
 
@@ -471,6 +494,22 @@ Lease and CustomResourceDefinition.
 
 Secret is not in the list.
 
+### Between two pods (profile `diagnose`)
+
+- `pod_probe`: ICMP echo requests from one pod to another pod: the replies, the loss, the round trip, and the
+  interface out. With `mtu`, it also tests the path MTU (one packet of `mtu` bytes and one of `mtu + 1` bytes,
+  with Don't Fragment set).
+- `pod_path`: the same probe, and tcpdump in the target pod: the interface where each echo request arrives.
+
+A probe has fixed settings:
+
+- The two pods come from the Kubernetes API (namespace and name). The target is the IPv4 address of the target pod.
+  An agent cannot give an address or a host name.
+- The probe sends 3 echo requests, 0.2 s apart, and waits 2 s for each reply.
+- `pod_path` captures only the headers (96 bytes) of the echo requests to the target pod, at most 3 packets on each
+  interface, for about 4 s.
+- The commands run in the network namespace of each pod with nsenter, under sudo: ip, ping and tcpdump of the node.
+
 ### Raw data
 
 The answer of a tool has the fields that ktest-api reads, not the raw data.
@@ -480,6 +519,7 @@ The argument `include_raw` adds it.
 - Without it, the answer has no `raw`.
 - These tools take it: `node_journal`, `node_kernel_problems`, `node_journal_boots`, `node_processes`,
   `node_packages`, `node_filesystems`, `node_certificates`, `node_containers`, `node_interfaces`,
+  `node_link`, `node_fdb`, `node_neighbors`, `node_sockets`, `node_routes`, `node_facts`, `node_devices`,
   `node_units`, `k8s_events`, `k8s_nodes`, `k8s_pods`.
 - The tool removes the values of a Kubernetes object as `k8s_get` does (env values, for example).
 - `node_journal`, `node_kernel_problems` and `node_units` then read all the fields (more data).
@@ -514,6 +554,15 @@ No tool reaches `node.run()`, `netns.run()`, or another arbitrary command. This 
 - calls `.run(` or `run_command`,
 - imports or names `subprocess`,
 - holds the text `sh -c` or `shell`.
+
+### The rule: probes only in `diagnose`
+
+A probe sends test packets. Only the probe tools (`ProbeTools`, `src/ktest_mcp/probe.py`) send one.
+
+`tests/test_no_probe.py` enforces the rule. It fails if:
+
+- a method of `ReadTools` uses `probe`, `Target`, `net` or `ProbeTools`,
+- an attribute `run` in `probe.py` is not the `run()` of a probe (`x.probe(...).run`).
 
 ### The line between ktest-api and ktest-mcp
 
@@ -623,7 +672,7 @@ Each answer that a limit can cut has the field `truncated`.
 
 - `k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods`: the API has more objects.
 - `node_journal`, `node_kernel_problems`: the journal has more matching entries.
-- `k8s_logs`: the log is longer than `max_log_bytes`.
+- `k8s_logs`, `node_container_logs`: the log is longer than `max_log_bytes`.
 - `node_file`: the file is longer than `max_file_bytes`.
 - `node_iptables` with `chain`: the chain has more than `max_rules` rules.
 - `ci_build_log`: the build log is longer than `ci_log_bytes`.
@@ -662,7 +711,8 @@ The layout of `src/ktest_mcp/`:
 
 - `server.py`: the command line, the server with its audit line, and `main`.
 - `profiles.py`: the profiles (`Profile`, `PROFILES`) and the allowed file paths.
-- `tools.py`: the tools (`ReadTools`) and the instructions for the agent.
+- `tools.py`: the read tools (`ReadTools`) and the instructions for the agent.
+- `probe.py`: the probe tools (`ProbeTools`) of the profile `diagnose`.
 - `redact.py`: the kinds of `k8s_get` and `k8s_list`, and the removal of secret values.
 - `limits.py`: the limits that ktest-mcp enforces itself: the length of a search text, the rate limit, and the lock of each node.
 - `http.py`: the HTTP mode: the address, the token, and the Host and Origin checks.

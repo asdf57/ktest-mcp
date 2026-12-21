@@ -13,6 +13,11 @@ A profile has two parts:
 
 No tool reaches node.run() or netns.run(): ktest-api cannot judge an arbitrary command.
 
+The profiles:
+- read: the read tools (ReadTools). They change nothing.
+- diagnose: the read tools and the probe tools (ProbeTools). A probe sends test packets between two
+  pods. It changes no state.
+
 Each entry of PROFILES gives each field of Profile and of Limits. The dataclass Profile has no defaults.
 """
 
@@ -22,6 +27,7 @@ from typing import get_args
 from ktest_api import Limits
 
 from .redact import ReadKind
+from .probe import ProbeTools
 from .tools import ReadTools
 
 
@@ -94,6 +100,23 @@ PROFILES: dict[str, Profile] = {
     # Only reads.
     "read": Profile(
         tools=(ReadTools,),
+        limits=Limits(
+            read_only=True,
+            kinds=frozenset(get_args(ReadKind)),  # each kind of ReadKind: no Secret
+            allowed_file_paths=ALLOWED_FILE_PATHS,
+            allowed_certificate_paths=ALLOWED_CERTIFICATE_PATHS,
+            max_file_bytes=65536,
+            max_items=500,
+            max_entries=1000,
+            max_log_bytes=1 << 20,
+            max_seconds=30,
+        ),
+        rate_limit=None,
+        ci_log_bytes=200_000_000,
+    ),
+    # The read tools, and the probes between two pods. A probe sends test packets and changes no state.
+    "diagnose": Profile(
+        tools=(ReadTools, ProbeTools),
         limits=Limits(
             read_only=True,
             kinds=frozenset(get_args(ReadKind)),  # each kind of ReadKind: no Secret

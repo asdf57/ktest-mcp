@@ -7,6 +7,7 @@ import pathlib
 import unittest
 
 from ktest_mcp import tools
+from ktest_mcp.probe import ProbeTools
 from ktest_mcp.tools import ReadTools, tool_names
 
 SRC = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp"
@@ -16,7 +17,7 @@ FORBIDDEN_TEXT = ("run_command", "subprocess", "sh -c", "shell")
 
 # The modules with tool code. server.py starts the MCP server (server.run, uvicorn.run): it holds no
 # tool.
-TOOL_MODULES = ("tools.py", "redact.py", "limits.py", "profiles.py")
+TOOL_MODULES = ("tools.py", "probe.py", "redact.py", "limits.py", "profiles.py")
 
 
 def run_calls(source: str) -> list[int]:
@@ -52,6 +53,8 @@ class NoRunTest(unittest.TestCase):
     def test_each_tool_is_in_the_scanned_code(self) -> None:
         for name in tool_names(ReadTools):
             self.assertEqual(getattr(ReadTools, name).__module__, tools.__name__, name)
+        for name in tool_names(ProbeTools):
+            self.assertIn(getattr(ProbeTools, name).__module__.split(".")[-1] + ".py", TOOL_MODULES, name)
 
     def test_the_scan_finds_a_run(self) -> None:
         self.assertEqual(run_calls("node.run(['id'])\nimport subprocess\n"), [1, 2])

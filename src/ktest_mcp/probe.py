@@ -1,0 +1,111 @@
+"""The probe tools: ProbeTools. Only the profile diagnose has them.
+
+A probe sends test packets from one pod to another pod: ICMP echo requests, with a fixed count, rate and
+timeout. It changes no state. The two pods come from the Kubernetes API, and the address is the IPv4
+address of the target pod. Thus an agent cannot send packets to an address that it selects.
+
+The tools call only `pod_netns(pod).probe(...).run()` of ktest-api. The probe of ktest-api sends 3 echo
+requests 0.2 s apart and waits 2 s for each reply. pod_path also runs tcpdump in the target pod: it
+captures only the headers of the echo requests to the target, at most 3 packets on each interface, for
+about 4 s. tests/test_no_run.py checks that each run() in this module is the run() of a probe, and
+tests/test_no_probe.py checks that the read tools send no probe."""
+
+from typing import Any
+
+from mcp.server.mcpserver.exceptions import ToolError
+
+from ktest_api import Platform, Pod, ProbeResult, net
+
+from .tools import ask, plain
+
+# The MTU values that pod_probe tests: the smallest IPv4 MTU, and a jumbo frame.
+MTU_MIN = 68
+MTU_MAX = 9216
+
+
+class ProbeTools:
+    """The tools that send test packets from one pod to another pod. Each public method is a tool."""
+
+    def __init__(self, api: Platform) -> None:
+        """Keep the Platform. Raises nothing."""
+        self.api = api
+
+    def _pod(self, namespace: str, name: str) -> tuple[Pod, str]:
+        """Returns the pod and its first IPv4 address, from the API. Raises ToolError if the pod does not
+        exist or has no IPv4 address, or if the API call fails."""
+        found = ask(self.api.k8s.get, "v1", "Pod", name, namespace)
+        if found is None:
+            raise ToolError(f"no pod {namespace}/{name}")
+        pod = ask(Pod.from_raw, found)
+        address = next((ip for ip in pod.ips if ":" not in ip), None)
+        if address is None:
+            raise ToolError(f"pod {namespace}/{name} has no IPv4 address")
+        return pod, address
+
+    def pod_probe(
+        self, from_namespace: str, from_pod: str, to_namespace: str, to_pod: str, mtu: int | None = None
+    ) -> dict[str, Any]:
+        """Send 3 ICMP echo requests from one pod to the IPv4 address of another pod, and measure the
+        replies: sent, received, loss_percent, the round trip (rtt_avg and rtt_max in ms), the interface out
+        and the source address (ip route get in the source pod), and the last lines of ping. errors tells why
+        a part saw nothing. mtu: also send one packet of mtu bytes and one of mtu + 1 bytes, with Don't
+        Fragment set (68 to 9216); mtu.ok is true if only the first comes back. The tool changes nothing.
+
+        Returns:
+            The measurement. A probe with no replies is a result, not an error.
+
+        Raises:
+            ToolError: mtu is not 68 to 9216; a pod does not exist, has no IPv4 address or is not on a node
+                of the site; a name has a wrong form. A failure of ktest-api (SSH, a command, the API, the
+                time) also gives a ToolError with its message."""
+        if mtu is not None and not MTU_MIN <= mtu <= MTU_MAX:
+            raise ToolError(f"mtu must be {MTU_MIN} to {MTU_MAX}")
+        source, _ = self._pod(from_namespace, from_pod)
+        target, address = self._pod(to_namespace, to_pod)
+        netns = ask(self.api.pod_netns, source)
+        result = ask(netns.probe(address).run)
+        row = probe_row(source, target, address, result)
+        if mtu is not None:
+            row["mtu"] = plain(ask(result.expect_mtu, mtu))
+        return row
+
+    def pod_path(self, from_namespace: str, from_pod: str, to_namespace: str, to_pod: str) -> dict[str, Any]:
+        """Send 3 ICMP echo requests from one pod to the IPv4 address of another pod, and find the path:
+        the interface out and the source address in the source pod (ip route get), and in arrivals the
+        interface of the target pod where each echo request arrives (tcpdump in the target pod, headers
+        only). Also the counts and the round trip, as pod_probe. errors tells why a part saw nothing (for
+        example: tcpdump is not installed on the node). The tool changes nothing.
+
+        Returns:
+            The measurement. A probe with no replies is a result, not an error.
+
+        Raises:
+            ToolError: a pod does not exist, has no IPv4 address or is not on a node of the site; a name has
+                a wrong form. A failure of ktest-api (SSH, a command, the API, the time) also gives a
+                ToolError with its message."""
+        source, _ = self._pod(from_namespace, from_pod)
+        target, address = self._pod(to_namespace, to_pod)
+        netns = ask(self.api.pod_netns, source)
+        far = ask(self.api.pod_netns, target)
+        result = ask(netns.probe(net.Target(far, address)).run)
+        return probe_row(source, target, address, result)
+
+
+def probe_row(source: Pod, target: Pod, address: str, result: ProbeResult) -> dict[str, Any]:
+    """Get the fields of a probe: the two pods and their nodes, the address, and the measurement.
+
+    Returns:
+        from, from_node, to, to_node, address, loss_percent, and the fields of the ProbeResult.
+
+    Raises:
+        Nothing."""
+    loss = 100.0 * (result.sent - result.received) / result.sent if result.sent else 100.0
+    return {
+        "from": source.label,
+        "from_node": source.node,
+        "to": target.label,
+        "to_node": target.node,
+        "address": address,
+        "loss_percent": loss,
+        **plain(result),
+    }

@@ -16,7 +16,8 @@ HTTP:
 Profile:
 - The server offers the tools of one profile (profiles.py).
 - The Limits of the profile go to the Platform of ktest-api. ktest-api enforces them.
-- In the profile "read" (the default), Limits.read_only refuses each write action of ktest-api.
+- In the profiles "read" (the default) and "diagnose", Limits.read_only refuses each write action of ktest-api.
+- The profile "diagnose" also has the probes between two pods (ProbeTools).
 
 The server is the limit. Give the agent only these tools: no shell, no file tools, no web.
 
@@ -42,6 +43,7 @@ from ktest_api import Platform, concourse
 from .http import http_address, http_app, loopback, read_token
 from .limits import NodeLocks, RateLimit
 from .profiles import PROFILES, Profile
+from .probe import ProbeTools
 from .tools import INSTRUCTIONS, ReadTools, tool_names
 
 log = logging.getLogger("ktest_mcp")
@@ -49,9 +51,10 @@ log = logging.getLogger("ktest_mcp")
 READ_HINT = ToolAnnotations(read_only_hint=True)
 
 # The hint and the name of each tool class.
-HINTS: dict[type, ToolAnnotations] = {ReadTools: READ_HINT}
+# A probe sends test packets and changes no state: it has the read-only hint too.
+HINTS: dict[type, ToolAnnotations] = {ReadTools: READ_HINT, ProbeTools: READ_HINT}
 
-CATEGORIES: dict[type, str] = {ReadTools: "read"}
+CATEGORIES: dict[type, str] = {ReadTools: "read", ProbeTools: "probe"}
 
 AUDIT_VALUE = 60  # characters of each argument value in the log line of a call
 
@@ -166,7 +169,7 @@ def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | 
 
     Raises:
         Nothing."""
-    objects: dict[type, object] = {ReadTools: ReadTools(api, profile, ci)}
+    objects: dict[type, object] = {ReadTools: ReadTools(api, profile, ci), ProbeTools: ProbeTools(api)}
     skip = set() if ci is not None else {"ci_build_log"}
     server = AuditedServer(name, api, RateLimit(profile.rate_limit) if profile.rate_limit else None)
     counts = []
@@ -251,7 +254,7 @@ def main() -> None:
         choices=list(PROFILES),
         default="read",
         help="the tools and the limits of the server (default: read). read: only reads; Limits.read_only "
-        "refuses each write action",
+        "refuses each write action. diagnose: the read tools and probes between two pods",
     )
     parser.add_argument(
         "--http",

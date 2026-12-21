@@ -23,9 +23,11 @@ from ktest_mcp import profiles
 from ktest_mcp.profiles import PROFILES, Profile
 from ktest_mcp.redact import REMOVED, api_version, redact
 from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
+from ktest_mcp.probe import ProbeTools
 from ktest_mcp.tools import ReadTools, ask, event_row, node_row, plain, tool_names
 
 READ_NAMES = set(tool_names(ReadTools))
+PROBE_NAMES = set(tool_names(ProbeTools))
 # The tools whose result has typed objects of ktest-api: include_raw adds their .raw.
 RAW_TOOLS = (
     "node_journal",
@@ -37,12 +39,21 @@ RAW_TOOLS = (
     "node_certificates",
     "node_containers",
     "node_interfaces",
+    "node_link",
+    "node_fdb",
+    "node_neighbors",
+    "node_sockets",
+    "node_routes",
+    "node_facts",
+    "node_devices",
     "node_units",
     "k8s_events",
     "k8s_nodes",
     "k8s_pods",
 )
 READ = PROFILES["read"]
+DIAGNOSE = PROFILES["diagnose"]
+POD_ARGS = {"from_namespace": "env", "from_pod": "p", "to_namespace": "env", "to_pod": "p"}
 
 # The arguments of each tool for the exact commands. HostileInputTest changes one argument at a time.
 BASE_ARGS: dict[str, dict[str, Any]] = {
@@ -59,6 +70,14 @@ BASE_ARGS: dict[str, dict[str, Any]] = {
     "node_iptables": {"node": "w1"},
     "node_containers": {"node": "w1"},
     "node_interfaces": {"node": "w1"},
+    "node_link": {"node": "w1", "interface": "eth0"},
+    "node_fdb": {"node": "w1", "interface": "eth0"},
+    "node_neighbors": {"node": "w1"},
+    "node_sockets": {"node": "w1"},
+    "node_routes": {"node": "w1"},
+    "node_facts": {"node": "w1"},
+    "node_devices": {"node": "w1"},
+    "node_container_logs": {"node": "w1", "container": "c1"},
     "node_units": {"node": "w1"},
     "k8s_get": {"kind": "ConfigMap", "name": "cm", "namespace": "ns"},
     "k8s_list": {"kind": "Pod", "namespace": "ns"},
@@ -67,6 +86,8 @@ BASE_ARGS: dict[str, dict[str, Any]] = {
     "k8s_nodes": {},
     "k8s_pods": {},
     "ci_build_log": {"pipeline": "p", "job": "j", "build_number": 1},
+    "pod_probe": POD_ARGS,
+    "pod_path": POD_ARGS,
 }
 
 SUDO = ["sudo", "-n", "--"]
@@ -122,6 +143,23 @@ COMMANDS: dict[str, list[list[str]]] = {
     "node_iptables": [SUDO + ["iptables-save", "-t", "filter"]],
     "node_containers": [SUDO + ["crictl", "ps", "-a", "-o", "json"], *CLOCK],
     "node_interfaces": [["ip", "-j", "-d", "addr", "show"]],
+    "node_link": [["ip", "-j", "-d", "addr", "show"]],
+    "node_fdb": [["ip", "-j", "link", "show", "dev", "eth0"], SUDO + ["bridge", "-j", "fdb", "show", "dev", "eth0"]],
+    "node_neighbors": [["ip", "-j", "neigh", "show"]],
+    "node_sockets": [SUDO + ["ss", "-H", "-l", "-n", "-t", "-u", "-p"]],
+    "node_routes": [["ip", "-j", "route", "show", "table", "main"], ["ip", "-j", "rule", "show"]],
+    "node_facts": [
+        ["uname", "-n", "-r", "-m"],
+        ["grep", "-H", "-e", "^NAME=", "-e", "^VERSION_ID=", "-e", "^MemTotal:", "-e", "^btime ", "-e", "^[0-9]", "--"]
+        + ["/etc/os-release", "/proc/meminfo", "/proc/stat", "/proc/uptime"],
+        ["lscpu", "-J"],
+        ["timedatectl", "show"],
+        ["timedatectl", "timesync-status"],
+    ],
+    "node_devices": [["ip", "-j", "-d", "addr", "show"], ["ls", "-1", "--", "/sys/class/net"]],
+    "node_container_logs": [
+        SUDO + ["crictl", "logs", "--timestamps", "--tail", "2000", "--limit-bytes", "1048577", "c1"]
+    ],
     "node_units": [
         ["systemctl", "list-units", "--all", "--plain", "--no-legend", "--no-pager"],
         ["systemctl", "show", "-p", UNIT_FIELDS, "--"],
@@ -222,9 +260,20 @@ def discovery(path: str) -> bool:
 
 class ProfileTest(unittest.TestCase):
     def test_the_tools(self) -> None:
-        self.assertEqual(set(BASE_ARGS), READ_NAMES)
-        self.assertEqual(set(PROFILES), {"read"})
+        self.assertEqual(set(BASE_ARGS), READ_NAMES | PROBE_NAMES)
+        self.assertEqual(set(PROFILES), {"read", "diagnose"})
         self.assertEqual(READ.tools, (ReadTools,))
+        self.assertEqual(DIAGNOSE.tools, (ReadTools, ProbeTools))
+        self.assertEqual(PROBE_NAMES, {"pod_probe", "pod_path"})
+        self.assertFalse(READ_NAMES & PROBE_NAMES)
+
+    def test_the_profile_diagnose_adds_the_probes(self) -> None:
+        with self.assertLogs("ktest_mcp") as logs:
+            tools = listed(build("diagnose", DIAGNOSE, no_nodes(), ci=mock.Mock()))
+        self.assertEqual(set(tools), READ_NAMES | PROBE_NAMES)
+        total = len(READ_NAMES) + len(PROBE_NAMES)
+        self.assertIn(f"profile diagnose: {total} tools ({len(READ_NAMES)} read, 2 probe)", logs.output[-1])
+        self.assertEqual(DIAGNOSE.limits, READ.limits)  # the same limits: read_only, no Secret
 
     def test_the_profile_read_offers_only_the_read_tools(self) -> None:
         with self.assertLogs("ktest_mcp") as logs:
@@ -540,6 +589,7 @@ class RefusalTest(unittest.TestCase):
             ("node_journal", {"node": "n1", "text": "x" * 201}),
             ("node_iptables", {"node": "n1", "max_rules": 0}),
             ("k8s_logs", {"namespace": "ns", "pod": "p", "tail": 0}),
+            ("node_container_logs", {"node": "n1", "container": "c1", "tail": 0}),
             ("ci_build_log", {"pipeline": "p", "job": "j", "build_number": 1, "lines": 0}),
         ]
         for name, kwargs in wrong:
@@ -719,8 +769,8 @@ class SiteToolTest(SiteTestCase):
         ci = mock.Mock()
         ci.build_log_lines.side_effect = lambda *_, **__: iter_lines(["a", "b"])
         with self.assertLogs("ktest_mcp"):
-            server = build("read", PROFILES["read"], self.t, ci)
-        for name in sorted(READ_NAMES):
+            server = build("diagnose", DIAGNOSE, self.t, ci)
+        for name in sorted(READ_NAMES | PROBE_NAMES):
             with self.subTest(tool=name), self.assertLogs("ktest_mcp"):
                 result = call(server, name, BASE_ARGS[name])
                 self.assertFalse(result.is_error)
@@ -847,7 +897,7 @@ class HostileInputTest(SiteTestCase):
         ci = mock.Mock()
         ci.build_log_lines.side_effect = no_lines
         with self.assertLogs("ktest_mcp"):
-            server = build("read", PROFILES["read"], self.t, ci)
+            server = build("diagnose", DIAGNOSE, self.t, ci)
         tools = listed(server)
         reached = 0
         for name, tool in sorted(tools.items()):
@@ -888,6 +938,56 @@ class HostileInputTest(SiteTestCase):
         with self.assertRaisesRegex(ToolError, "not a systemd unit name"):
             ReadTools(self.t, READ).node_journal("w1", units=["kubelet; id"])
         self.assertEqual(self.commands(), [])
+
+
+class ProbeToolTest(SiteTestCase):
+    """The probe tools against the fake site: the pods come from the API, and the commands run in the
+    network namespace of the pod with nsenter, under sudo."""
+
+    NSENTER = SUDO + ["nsenter", "--net=/proc/42/ns/net", "--"]
+    PING = ["ping", "-n", "-c", "3", "-i", "0.2", "-W", "2"]
+
+    def in_pod(self) -> list[list[str]]:
+        """The commands that ran in the network namespace of a pod, without the nsenter prefix."""
+        return [argv[len(self.NSENTER) :] for argv in self.remote_argv() if argv[: len(self.NSENTER)] == self.NSENTER]
+
+    def test_pod_probe_sends_fixed_pings_to_the_address_of_the_pod(self) -> None:
+        found = ProbeTools(self.t).pod_probe(**POD_ARGS, mtu=1400)
+        self.assertEqual((found["from"], found["to"], found["address"]), ("env/p", "env/p", "10.244.0.5"))
+        self.assertEqual((found["sent"], found["received"], found["loss_percent"]), (3, 3, 0.0))
+        self.assertEqual((found["out_interface"], found["rtt_avg"]), ("eth0", 0.2))
+        self.assertTrue(found["mtu"]["name"].startswith("path MTU 1400"))
+        self.assertEqual(
+            self.in_pod(),
+            [
+                ["ip", "-j", "route", "get", "10.244.0.5"],
+                self.PING + ["10.244.0.5"],
+                self.PING + ["-M", "do", "-s", "1372", "10.244.0.5"],
+                self.PING + ["-M", "do", "-s", "1373", "10.244.0.5"],
+            ],
+        )
+        self.assertEqual([m for m, _ in self.api_calls()], ["GET", "GET"])
+
+    def test_pod_path_also_runs_tcpdump_in_the_target(self) -> None:
+        found = ProbeTools(self.t).pod_path(**POD_ARGS)
+        self.assertEqual((found["received"], found["arrivals"]), (3, []))
+        commands = self.in_pod()
+        tcpdump = [c for c in commands if c[:2] == ["sh", "-c"]]
+        self.assertEqual(len(tcpdump), 1)
+        self.assertIn("-s 96", tcpdump[0][2])  # only the headers
+        self.assertEqual(tcpdump[0][3:], ["sh", "4", "3", "icmp[icmptype] = icmp-echo and dst host 10.244.0.5"])
+        self.assertIn(self.PING + ["10.244.0.5"], commands)
+
+    def test_refusals(self) -> None:
+        tools = ProbeTools(self.t)
+        for mtu in (0, 67, 9217):
+            with self.assertRaisesRegex(ToolError, "mtu must be 68 to 9216"):
+                tools.pod_probe(**POD_ARGS, mtu=mtu)
+        with self.assertRaisesRegex(ToolError, "no pod env/nosuch"):
+            tools.pod_path("env", "p", "env", "nosuch")
+        with self.assertRaises(ToolError):
+            tools.pod_probe("env", "p", "env", "../x")
+        self.assertEqual(self.in_pod(), [])
 
 
 class SignatureTest(unittest.TestCase):

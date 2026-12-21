@@ -8,7 +8,9 @@ It answers some reads:
   certificate).
 - `timeout ... head -c N -- <path>`: the text of the file, a refusal, a missing file, or a FIFO that blocks.
 - two /proc files, the clock (date and /proc/uptime), `ip -j -d addr show` (eth0), and openssl (no
-  certificate)."""
+  certificate).
+- the commands of node.facts() (timesyncd does not run), and the commands of a probe from the pod env/p:
+  its sandbox (crictl pods, inspectp), ip route get and ping. nsenter runs the command after "--"."""
 
 import http.server
 import json
@@ -63,7 +65,7 @@ ENV_POD = {
     "kind": "Pod",
     "metadata": {"name": "p", "namespace": "env", "uid": "u1"},
     "spec": {"nodeName": "w1", "containers": [{"name": "c", "env": [{"name": "TOKEN", "value": "secret"}]}]},
-    "status": {"phase": "Running"},
+    "status": {"phase": "Running", "podIPs": [{"ip": "10.244.0.5"}]},
 }
 
 # The fake ssh: ssh [options] <host> -- <remote>. It appends the remote command to $FAKE_SSH_LOG as one
@@ -80,6 +82,11 @@ if words[:3] == ["sudo", "-n", "--"]:
     words = words[3:]
 if words[:1] == ["timeout"]:
     words = words[4:]  # timeout -k 2 <seconds> <command>
+if words[:1] == ["nsenter"]:
+    words = words[words.index("--") + 1 :]  # nsenter --net=/proc/<pid>/ns/net -- <command>
+GREP = "/etc/os-release:NAME=Debian\\n/proc/meminfo:MemTotal: 2048 kB\\n/proc/stat:btime 1000\\n/proc/uptime:10.0 20.0\\n"
+SANDBOX = {"id": "sb1", "metadata": {"name": "p", "namespace": "env", "uid": "u1"}, "state": "SANDBOX_READY"}
+PING = "3 packets transmitted, 3 received, 0% packet loss\\nrtt min/avg/max/mdev = 0.1/0.2/0.3/0.1 ms\\n"
 CAT = {"/proc/meminfo": "MemTotal:  2048 kB\\n", "/proc/loadavg": "0.1 0.2 0.3 1/2 3\\n"}
 LINKS = {
     "/sys/class/net/eth0/device/config": "/sys/devices/pci0000:00/0000:00:1f.6/config",
@@ -101,6 +108,25 @@ elif words[:2] == ["openssl", "x509"]:
 elif words == ["ip", "-j", "-d", "addr", "show"]:
     print(json.dumps([{"ifname": "eth0", "mtu": 1500, "flags": ["UP"], "operstate": "UP",
                        "addr_info": [{"family": "inet", "local": "10.0.0.1", "prefixlen": 24}]}]))
+elif words == ["uname", "-n", "-r", "-m"]:
+    print("w1 6.1.0 x86_64")
+elif words[:2] == ["grep", "-H"]:
+    print(GREP, end="")
+elif words == ["lscpu", "-J"]:
+    print(json.dumps({"lscpu": [{"field": "CPU(s):", "data": "2"}, {"field": "Model name:", "data": "fake"}]}))
+elif words == ["timedatectl", "show"]:
+    print("NTPSynchronized=yes")
+elif words == ["timedatectl", "timesync-status"]:
+    print("Failed to query server: The name org.freedesktop.timesync1 was not provided", file=sys.stderr)
+    sys.exit(1)
+elif words == ["crictl", "pods", "-o", "json"]:
+    print(json.dumps({"items": [SANDBOX]}))
+elif words == ["crictl", "inspectp", "-o", "json", "sb1"]:
+    print(json.dumps({"status": {"id": "sb1", "state": "SANDBOX_READY"}, "info": {"pid": 42}}))
+elif words[:4] == ["ip", "-j", "route", "get"]:
+    print(json.dumps([{"dst": words[4], "dev": "eth0", "prefsrc": "10.244.0.5"}]))
+elif words[:1] == ["ping"]:
+    print(PING, end="")
 elif words == ["date", "+%s.%N"]:
     print("1000.0")
 elif words == ["cat", "/proc/uptime"]:
@@ -123,7 +149,7 @@ elif words[:2] == ["head", "-c"]:
 
 
 class _API(http.server.BaseHTTPRequestHandler):
-    """A cluster with the node w1, the ConfigMap ns/cm and the pod env/p, and no other objects. It
+    """A cluster with the node w1, the ConfigMap ns/cm and the pod env/p (also by its name), and no other objects. It
     records the method and the path of each call."""
 
     def do_GET(self) -> None:
@@ -139,6 +165,11 @@ class _API(http.server.BaseHTTPRequestHandler):
             body = {"kind": "NodeList", "items": [NODE]}
         elif path == "/api/v1/namespaces/env/pods":
             body = {"kind": "PodList", "items": [ENV_POD]}
+        elif path == "/api/v1/namespaces/env/pods/p":
+            body = ENV_POD
+        elif path.startswith("/api/v1/namespaces/env/pods/"):
+            self.reply(404, {"kind": "Status", "reason": "NotFound", "message": "pods not found", "code": 404})
+            return
         else:
             body = {"items": []}
         self.reply(200, body)

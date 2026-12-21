@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ktest_api import Error, Event, JSONError, K8sNode, Node, Platform, Table, concourse
+from ktest_api import Device, Error, Event, Interface, JSONError, K8sNode, Node, Platform, Table, concourse
 
 from .limits import TEXT_LIMIT
 from .redact import ReadKind, api_version, redact
@@ -413,6 +413,133 @@ class ReadTools:
                 also gives a ToolError with its message."""
         return as_dicts(ask(self._node(node).netns.interfaces, raw=include_raw), include_raw)
 
+    def node_link(self, node: str, interface: str, include_raw: bool = False) -> dict[str, Any] | None:
+        """One network interface of a node: the kind, the MTU, up or down, the addresses and the MAC. A vxlan
+        interface also has vxlan: the VNI (id), the UDP port, the local address, the remote address, the
+        underlay device, learning and udp_csum. include_raw=true adds raw: the object of ip -j -d addr, with
+        each link detail (for example gso_max_size and the checksum settings).
+
+        Returns:
+            The interface, or null if the node has no interface with this name.
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
+        found = ask(self._node(node).netns.interface, interface, raw=include_raw)
+        return plain(found, include_raw) if found is not None else None
+
+    def node_fdb(self, node: str, interface: str, include_raw: bool = False) -> list[dict[str, Any]] | None:
+        """The forwarding database (FDB) of a bridge or a vxlan interface of a node: the MAC, the remote
+        tunnel address (destination) of a vxlan entry, the VLAN, the bridge (master), the state and the
+        flags. For Flannel, flannel.1 has one entry for each remote node. bridge runs under sudo.
+        include_raw=true adds raw to each entry: the object of bridge -j.
+
+        Returns:
+            The entries, or null if the node has no interface with this name.
+
+        Raises:
+            ToolError: the node is not in the site; the interface name has a wrong form. A failure of
+                ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
+        found = ask(self._node(node).netns.fdb, interface, raw=include_raw)
+        return as_dicts(found, include_raw) if found is not None else None
+
+    def node_neighbors(
+        self, node: str, interface: str | None = None, include_raw: bool = False
+    ) -> list[dict[str, Any]]:
+        """The neighbor table of a node (ARP and NDP): the IP address, the interface, the MAC, the states
+        and if the neighbor is a router. interface: only the entries of that interface. include_raw=true
+        adds raw to each entry: the object of ip -j neigh.
+
+        Returns:
+            The entries. The list is empty if none matches.
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
+        found = ask(self._node(node).netns.neighbors, raw=include_raw)
+        return as_dicts([n for n in found if interface in (None, n.device)], include_raw)
+
+    def node_sockets(self, node: str, include_raw: bool = False) -> list[dict[str, Any]]:
+        """The listening TCP and UDP sockets of a node, with the processes that have them: the protocol,
+        the state, the local address, the interface after "%", the port, and the name and the pid of each
+        process. A socket of the kernel (for example the UDP port of vxlan) has no process. ss runs under
+        sudo. include_raw=true adds raw to each socket: the line of ss.
+
+        Returns:
+            The sockets. The list is empty if no socket listens.
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
+        return as_dicts(ask(self._node(node).netns.sockets, raw=include_raw), include_raw)
+
+    def node_routes(self, node: str, include_raw: bool = False) -> dict[str, Any]:
+        """The IPv4 routes of the main table of a node, and its routing policy rules. A route has the
+        destination, the gateway, the device, the protocol, the scope, the source address, the metric, the
+        type and the flags. A rule has the priority, the selectors, the table and the action.
+        include_raw=true adds raw to each route and rule: the object of ip -j.
+
+        Returns:
+            routes and rules.
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
+        netns = self._node(node).netns
+        return {
+            "routes": as_dicts(ask(netns.routes, raw=include_raw), include_raw),
+            "rules": as_dicts(ask(netns.route_rules, raw=include_raw), include_raw),
+        }
+
+    def node_facts(self, node: str, include_raw: bool = False) -> dict[str, Any]:
+        """The basic facts of a node: the hostname, the OS name and version, the kernel, the architecture,
+        the count and the model of the CPUs, the memory in bytes, the uptime in seconds, the boot time (Unix
+        seconds), if the clock is in sync (NTP), and the clock offset in seconds (null if
+        systemd-timesyncd does not run). include_raw=true adds raw: the output of each command.
+
+        Returns:
+            The facts.
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
+        return plain(ask(self._node(node).facts, raw=include_raw), include_raw)
+
+    def node_devices(self, node: str, include_raw: bool = False) -> list[dict[str, Any]]:
+        """The NICs of a node: each device behind an interface (the address, the bus, the driver, the role pf,
+        vf or device, and the NUMA node), with its interfaces. Each interface has the driver, the driver
+        version, the firmware and the bus of ethtool -i. An interface that is not in the host network
+        namespace (for example a VF in a pod) has driver null. include_raw=true adds raw to each driver: the
+        lines of ethtool -i.
+
+        Returns:
+            The devices. The list is empty if no interface has a device (a VM with virtio has one).
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message, also when ethtool is not on the PATH of the SSH user."""
+        n = self._node(node)
+        interfaces = {i.name: i for i in ask(n.netns.interfaces)}
+        return [device_row(d, interfaces, include_raw) for d in ask(n.devices)]
+
+    def node_container_logs(self, node: str, container: str, tail: int = 2000) -> dict[str, Any] | None:
+        """The log of a container from the container runtime of a node (crictl logs): also for an exited
+        container, and when the API server is down. container: the ID of node_containers, or a prefix of it.
+        The last `tail` lines. crictl sends at most the max_log_bytes of the profile; these bytes include
+        the time of each line.
+
+        Returns:
+            truncated (true if the log is longer than max_log_bytes) and the log. null if the runtime has no
+            container with that ID.
+
+        Raises:
+            ToolError: the node is not in the site; tail is less than 1; the ID has a wrong form. A failure
+                of ktest-api (SSH, a command, the time) also gives a ToolError with its message."""
+        if tail < 1:
+            raise ToolError("tail must be 1 or more")
+        found = ask(self._node(node).cri.logs, container, tail=tail)
+        return {"truncated": found.truncated, "log": found.text} if found is not None else None
+
     def node_units(self, node: str, include_raw: bool = False) -> list[dict[str, Any]]:
         """The systemd units that started in the current boot of a node, in the order of their start,
         with their state, result and restarts. The times are seconds since the boot. include_raw=true adds
@@ -633,6 +760,25 @@ class ReadTools:
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")  # a color or cursor code in a terminal log
 
 
+def device_row(device: Device, interfaces: dict[str, Interface], include_raw: bool = False) -> dict[str, Any]:
+    """Get the fields of a device and the driver of each of its interfaces (ethtool -i).
+
+    Returns:
+        The fields of the device, and interfaces: the name and the driver of each interface. The driver is
+        None if the interface is not in interfaces (not in the host network namespace).
+
+    Raises:
+        ToolError: ls or ethtool fails (a ktest_api.Error)."""
+    names = ask(device.interfaces)
+    rows = [
+        {"name": name, "driver": plain(ask(interfaces[name].driver, raw=include_raw), include_raw)}
+        if name in interfaces
+        else {"name": name, "driver": None}
+        for name in names
+    ]
+    return dict(plain(device, include_raw), interfaces=rows)
+
+
 def api_row(row: dict[str, Any], raw: dict[str, Any] | None) -> dict[str, Any]:
     """Add the API object of a row as raw, with the values removed as in k8s_get.
 
@@ -707,7 +853,12 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
   k8s_logs for a pod, previous=true for the container before a restart.
 - First checks: k8s_nodes and k8s_events for the cluster; node_kernel_problems, node_journal_boots, node_resources,
   node_filesystems and node_certificates for a node. Times are Unix seconds unless a tool tells else.
-- Network: node_interfaces, node_iptables. Containers without the API: node_containers.
+- Network: node_interfaces, node_link (one interface, VXLAN settings), node_routes, node_sockets, node_neighbors,
+  node_fdb (VXLAN and bridge FDB), node_iptables. NICs, drivers and firmware: node_devices.
+- The host: node_facts (OS, kernel, CPUs, memory, uptime, clock sync).
+- Containers without the API: node_containers, node_container_logs (the ID of node_containers).
+- Probes (only in the profile diagnose): pod_probe (reachability, loss, round trip, MTU) and pod_path (the
+  interface out and the interfaces where the packets arrive) between two pods.
 - Objects: k8s_pods, k8s_get, k8s_list (a fixed list of kinds, no Secrets; env values and ConfigMap data are
   removed). Files and sysctls: node_file (in the paths of the profile).
 - CI: ci_build_log gives the log of a Concourse build, if the server has a Concourse."""
