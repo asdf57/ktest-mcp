@@ -45,6 +45,9 @@ BASE_ARGS: dict[str, dict[str, Any]] = {
     "node_file": {"node": "w1", "path": "/etc/hosts"},
     "node_processes": {"node": "w1"},
     "node_packages": {"node": "w1"},
+    "node_apt_history": {"node": "w1"},
+    "node_kernel_cmdline": {"node": "w1"},
+    "k8s_workloads": {"kind": "Deployment"},
     "node_kernel_problems": {"node": "w1"},
     "node_journal_boots": {"node": "w1"},
     "node_resources": {"node": "w1"},
@@ -109,6 +112,12 @@ COMMANDS: dict[str, list[list[str]]] = {
     "node_packages": [
         ["dpkg-query", "-W", "-f", "${Package}\\t${Version}\\t${Architecture}\\t${db:Status-Abbrev}\\n", "--", "*"]
     ],
+    "node_apt_history": [
+        ["find", "/var/log/apt", "-maxdepth", "1", "-type", "f", "-name", "history.log*"],
+        ["zcat", "-f", "--", "/var/log/apt/history.log", "/var/log/apt/history.log.1.gz"],
+    ],
+    "node_kernel_cmdline": [["cat", "/proc/cmdline"]],
+    "k8s_workloads": [],
     "node_kernel_problems": [
         SUDO + JOURNAL + ["-b", "0", "-k", "--case-sensitive=true", "-g", KERNEL_PROBLEMS, "-n", "1000"]
     ],
@@ -191,6 +200,7 @@ API_CALLS: dict[str, list[tuple[str, str]]] = {
     "k8s_events": [("GET", "/api/v1/events?limit=5000")],
     "k8s_nodes": [("GET", "/api/v1/nodes?limit=5000")],
     "k8s_pods": [("GET", "/api/v1/pods?limit=5000")],
+    "k8s_workloads": [("GET", "/apis/apps/v1/deployments?limit=5000")],
     "k8s_service_endpoints": [
         ("GET", "/api/v1/namespaces/ns/services/svc"),
         (
@@ -1115,6 +1125,69 @@ class NewReadToolTest(SiteTestCase):
         self.assertEqual((len(one["items"]), one["truncated"]), (1, True))
         with self.assertRaisesRegex(ToolError, "no node 'w9' in the API"):
             read.k8s_top_pods(node="w9")
+
+    def test_top_pods_by_memory(self) -> None:
+        read = ReadTools(self.t, READ)
+        by_memory = read.k8s_top_pods(sort="memory")
+        self.assertEqual([p["name"] for p in by_memory["items"]], ["p", "q"])  # q has no memory value
+        self.assertEqual([p["name"] for p in read.k8s_top_pods(sort="memory", limit=1)["items"]], ["p"])
+        with self.assertLogs("ktest_mcp"):
+            server = build("read", READ, self.t)
+        with self.assertLogs("ktest_mcp"), self.assertRaisesRegex(ToolError, "cpu.*memory"):
+            call(server, "k8s_top_pods", {"sort": "disk"})  # the server checks the Literal
+
+    def test_kernel_cmdline_apt_history_and_workloads(self) -> None:
+        read = ReadTools(self.t, READ)
+        cmdline = read.node_kernel_cmdline("w1")
+        self.assertEqual((cmdline["params"]["console"], cmdline["params"]["quiet"]), ("ttyS0,115200", None))
+        self.assertEqual(cmdline["params_all"]["console"], ["tty0", "ttyS0,115200"])
+        history = read.node_apt_history("w1")["items"]
+        self.assertEqual([e["start"] for e in history], ["2026-12-20 21:49:58", "2026-12-01 10:00:00"])
+        self.assertEqual(
+            history[1]["changes"][1],
+            {
+                "action": "install",
+                "package": "libjq1",
+                "arch": "amd64",
+                "old_version": "",
+                "new_version": "1.7.1-6",
+                "automatic": True,
+            },
+        )
+        self.assertEqual((history[1]["end"], history[1]["requested_by"]), ("2026-12-01 10:00:02", "ansible"))
+        self.assertEqual(len(read.node_apt_history("w1", since="2026-12-02")["items"]), 1)
+        self.assertEqual(read.node_apt_history("w1", package="curl")["items"][0]["changes"][0]["action"], "upgrade")
+        for since in ("yesterday", "2026-12-02T00:00:00+00:00"):
+            with self.subTest(since=since), self.assertRaises(ToolError):
+                read.node_apt_history("w1", since=since)
+        with self.assertRaises(ToolError):
+            read.node_apt_history("w1", package="-o")
+        workloads = read.k8s_workloads("Deployment")
+        self.assertEqual(
+            workloads["items"],
+            [
+                {
+                    "kind": "Deployment",
+                    "namespace": "ns",
+                    "name": "web",
+                    "desired": 2,
+                    "ready": 1,
+                    "updated": 2,
+                    "available": 1,
+                    "rolled_out": False,
+                    "node_selector": {"kubernetes.io/hostname": "w1"},
+                }
+            ],
+        )
+
+    def test_pod_rows_tell_where_the_pod_can_run(self) -> None:
+        pod = ReadTools(self.t, READ).k8s_pods(namespace="env")["items"][0]
+        self.assertEqual(
+            (pod["owner"], pod["node_selector"], pod["tolerations"]),
+            ("ReplicaSet/p-1", {"kubernetes.io/hostname": "w1"}, []),
+        )
+        self.assertEqual([(c["name"], c["image"], c["init"]) for c in pod["containers"]], [("c", "app:1", False)])
+        self.assertNotIn("env", pod["containers"][0])  # a container row has no env
 
     def test_a_node_whose_kubelet_fails_has_an_error(self) -> None:
         read = ReadTools(self.t, READ)

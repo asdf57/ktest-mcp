@@ -290,8 +290,9 @@ The tools give the bound to ktest-api as a size parameter, so less data comes fr
 | `k8s_events` | `limit` | `list_items` | `namespace`, `object_name`, `warnings_only` |
 | `k8s_nodes` | `limit` | `list_items` | - |
 | `k8s_pods` | `limit` | `list_items` | `namespace`, `selector`, `node` |
+| `k8s_workloads` | `limit` | `list_items` | `kind`, `namespace` |
 | `k8s_top_nodes` | - | `list_items` (the nodes) | - |
-| `k8s_top_pods` | `limit` | `list_items` (the nodes, and the pods) | `node`, `namespace` |
+| `k8s_top_pods` | `limit` (after the sort) | `list_items` (the nodes, and the pods) | `node`, `namespace` |
 | `k8s_logs` | `tail` | `log_lines`, and `log_bytes` for the bytes | `container`, `previous` |
 | `ci_build_log` | `tail` | `log_lines`, and `ci_log_bytes` for the bytes that it reads | `attempt`, `start`, `match` |
 
@@ -299,6 +300,9 @@ Other arguments select a part of the answer:
 
 - `interface` (`node_neighbors`, `node_fdb`, `node_link`): only the entries of that interface.
 - `pattern` (`node_packages`) and `name` (`node_processes`): only the matching rows.
+- `package` and `since` (`node_apt_history`): only the events that change the package, or that start at that
+  local time of the node or later.
+- `sort` (`k8s_top_pods`): `"cpu"` (the default) or `"memory"`. Another value is an error.
 - `start` (`ci_build_log`): `tail` lines from the line `start`, not the last lines.
 
 The other tools give small answers. They have no size argument.
@@ -513,9 +517,11 @@ The profile `diagnose` has the read tools and the probe tools.
 - `node_file`: a file in the allowed file paths.
 - `node_processes`: the processes and their states.
 - `node_packages`: the dpkg packages.
+- `node_apt_history`: the apt runs: what apt installed, upgraded or removed, when, and by which user.
 - `node_units`: the systemd units and their start order.
 - `node_unit`: the state of one systemd unit: active or not, the result, the restarts, the main pid and its exit.
 - `node_facts`: the hostname, the OS, the kernel, the CPUs, the memory, the uptime, and the sync and the offset of the clock.
+- `node_kernel_cmdline`: the parameters of the kernel command line (`/proc/cmdline`).
 - `node_devices`: the NICs: the devices behind the interfaces, their drivers and their firmware (ethtool -i).
 - `node_interfaces`: the network interfaces.
 - `node_link`: one network interface, with its VXLAN settings (the VNI, the port, the local address, the underlay device).
@@ -538,10 +544,12 @@ The profile `diagnose` has the read tools and the probe tools.
 
 - `k8s_nodes`: the nodes and their conditions.
 - `k8s_events`: the events.
-- `k8s_pods`: the pods.
+- `k8s_pods`: the pods. Each pod has its owner, its node selector and tolerations (where it can run), why the
+  scheduler cannot place it, and its containers: the state and its reason, the last exit, the requests and the limits.
+- `k8s_workloads`: the Deployments, StatefulSets or DaemonSets, their rollout, and the node selector of their pods.
 - `k8s_logs`: the log of a container. It can also be the log before the last restart.
 - `k8s_top_nodes`: the CPU and the memory that each node uses, and their percent of the allocatable values.
-- `k8s_top_pods`: the pods that use the most CPU, with their memory.
+- `k8s_top_pods`: the pods that use the most CPU (or the most memory, with `sort="memory"`).
 - `k8s_service_endpoints`: a Service and its endpoints, with their conditions, nodes and pods.
 - `k8s_get`, `k8s_list`: the objects of a fixed list of kinds.
 
@@ -622,6 +630,7 @@ A test calls each tool through the server and checks this contract.
 | Tool | Answer |
 |------|--------|
 | `nodes`, `node_processes`, `node_packages`, `node_journal_boots`, `node_filesystems`, `node_certificates` | `{items}` |
+| `node_apt_history` | `{items: [{start, end, commandline, requested_by, error, changes}]}`, newest first; the times are the local time of the node |
 | `node_containers`, `node_interfaces`, `node_neighbors`, `node_sockets`, `node_routes`, `node_route_rules` | `{items}` |
 | `node_devices`, `node_units`, `node_sandboxes`, `node_images`, `node_modules` | `{items}` |
 | `node_sysctls` | `{items: [{name, value}]}`; `value` is `null` if the kernel has no such sysctl |
@@ -638,8 +647,10 @@ A test calls each tool through the server and checks this contract.
 | `node_container_logs`, `k8s_logs` | `{tail, truncated, text}`, or `null` if the container or the pod does not exist |
 | `ci_build_log` | `{tail, truncated, text}`, or `null` if the build does not exist |
 | `k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods` | `{truncated, items}` |
+| `k8s_workloads` | `{truncated, items: [{kind, namespace, name, desired, ready, updated, available, rolled_out, node_selector}]}` |
 | `node_link`, `k8s_get` | the object, or `null` |
 | `node_resources`, `node_facts`, `pod_probe`, `pod_path` | the object |
+| `node_kernel_cmdline` | `{params, params_all}`; a flag has the value `null` |
 | `result_page` | one page of another answer |
 
 `tail` is the tail that the tool applied: the argument, or the bound of the profile.
@@ -681,6 +692,7 @@ These tools start on the last page: `k8s_logs`, `node_container_logs`, `node_jou
 - Their newest data is at the end of the answer.
 - The pages fill from the newest end. Thus only page 1 can be partly full.
 - The other tools start on page 1.
+- `node_apt_history` gives its items newest first. Thus page 1 has the newest events.
 
 ### Hints
 
@@ -843,7 +855,9 @@ It removes nothing in these answers:
 - the messages of the journal (`node_journal`, `node_kernel_problems`),
 - the logs (`k8s_logs`, `node_container_logs`, `ci_build_log`),
 - the content of a file (`node_file`),
-- the command line of a process (`node_processes`).
+- the command line of a process (`node_processes`),
+- the kernel command line (`node_kernel_cmdline`),
+- the command line of an apt run (`node_apt_history`).
 
 A secret in this data goes to the agent.
 Thus the allowed file paths are narrow, and the agent sees only what the SSH user can read.

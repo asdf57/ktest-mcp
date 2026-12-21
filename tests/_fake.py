@@ -13,8 +13,10 @@ It answers some reads:
   its sandbox (crictl pods, inspectp), ip route get and ping. nsenter runs the command after "--".
 - `grep -H ^ -- <files>`: the files of connection tracking and the sysctl ip_forward; another file is missing.
 - `cat /proc/modules`, `crictl images`, and `systemctl show` of one unit (the unit nosuch is not found).
+- `cat /proc/cmdline`, and the apt history: `find /var/log/apt ...` and `zcat -f -- <files>` (two events).
 
-The fake API also has the stats summary of w1, and the Service ns/svc with one EndpointSlice."""
+The fake API also has the stats summary of w1, the Service ns/svc with one EndpointSlice, and the Deployment
+ns/web."""
 
 import http.server
 import json
@@ -121,9 +123,26 @@ CONFIG_MAP = {
 ENV_POD = {
     "apiVersion": "v1",
     "kind": "Pod",
-    "metadata": {"name": "p", "namespace": "env", "uid": "u1"},
-    "spec": {"nodeName": "w1", "containers": [{"name": "c", "env": [{"name": "TOKEN", "value": "secret"}]}]},
+    "metadata": {
+        "name": "p",
+        "namespace": "env",
+        "uid": "u1",
+        "ownerReferences": [{"kind": "ReplicaSet", "name": "p-1", "controller": True}],
+    },
+    "spec": {
+        "nodeName": "w1",
+        "nodeSelector": {"kubernetes.io/hostname": "w1"},
+        "containers": [{"name": "c", "image": "app:1", "env": [{"name": "TOKEN", "value": "secret"}]}],
+    },
     "status": {"phase": "Running", "podIPs": [{"ip": "10.244.0.5"}]},
+}
+
+# The Deployment ns/web, pinned to w1, at /apis/apps/v1/deployments.
+DEPLOYMENT = {
+    "kind": "Deployment",
+    "metadata": {"name": "web", "namespace": "ns", "generation": 1},
+    "spec": {"replicas": 2, "template": {"spec": {"nodeSelector": {"kubernetes.io/hostname": "w1"}}}},
+    "status": {"observedGeneration": 1, "readyReplicas": 1, "updatedReplicas": 2, "availableReplicas": 1},
 }
 
 # The fake ssh: ssh [options] <host> -- <remote>. It appends the remote command to $FAKE_SSH_LOG as one
@@ -150,6 +169,11 @@ GREP = (
     "/proc/stat:btime 1000\\n/proc/uptime:10.0 20.0\\n"
 )
 SANDBOX = {"id": "sb1", "metadata": {"name": "p", "namespace": "env", "uid": "u1"}, "state": "SANDBOX_READY"}
+APT = (
+    "Start-Date: 2026-12-01  10:00:00\\nCommandline: apt-get install jq\\nRequested-By: ansible (1000)\\n"
+    "Install: jq:amd64 (1.7.1-6), libjq1:amd64 (1.7.1-6, automatic)\\nEnd-Date: 2026-12-01  10:00:02\\n\\n"
+    "Start-Date: 2026-12-20  21:49:58\\nUpgrade: curl:amd64 (8.14.1-2, 8.14.1-3)\\nEnd-Date: 2026-12-20  21:49:59\\n"
+)
 PING = "3 packets transmitted, 3 received, 0% packet loss\\nrtt min/avg/max/mdev = 0.1/0.2/0.3/0.1 ms\\n"
 PROC = {
     "/proc/sys/net/netfilter/nf_conntrack_count": "5",
@@ -188,6 +212,12 @@ elif words[:4] == ["grep", "-H", "^", "--"]:
     sys.exit(2 if missing else 0)
 elif words[:2] == ["grep", "-H"]:
     print(GREP, end="")
+elif words == ["cat", "/proc/cmdline"]:
+    print("BOOT_IMAGE=/vmlinuz root=UUID=abc ro console=tty0 console=ttyS0,115200 quiet")
+elif words[:2] == ["find", "/var/log/apt"]:
+    print("/var/log/apt/history.log\\n/var/log/apt/history.log.1.gz")
+elif words[:3] == ["zcat", "-f", "--"]:
+    print(APT, end="")
 elif words == ["cat", "/proc/modules"]:
     print("overlay 151552 0 - Live 0x0\\nnf_conntrack 172032 1 nf_nat, Live 0x0\\nnf_nat 49152 0 - Live 0x0")
 elif words == ["crictl", "images", "-o", "json"]:
@@ -259,6 +289,8 @@ class _API(http.server.BaseHTTPRequestHandler):
         elif path.startswith("/api/v1/nodes/") or path.startswith("/api/v1/namespaces/ns/services/"):
             self.reply(404, {"kind": "Status", "reason": "NotFound", "message": "not found", "code": 404})
             return
+        elif path == "/apis/apps/v1/deployments":
+            body = {"kind": "DeploymentList", "items": [DEPLOYMENT]}
         elif path == "/api/v1/nodes":
             body = {"kind": "NodeList", "items": [NODE]}
         elif path == "/api/v1/namespaces/env/pods":

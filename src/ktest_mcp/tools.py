@@ -9,10 +9,11 @@ bound(). tests/test_bounds.py fails if a call has no size parameter. A tool has 
 
 import collections
 import dataclasses
+import datetime
 import re
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
 
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -28,7 +29,9 @@ from ktest_api import (
     Platform,
     ServiceEndpoints,
     Table,
+    Workload,
     concourse,
+    deb,
 )
 
 from .redact import LAST_APPLIED, ReadKind, api_version, redact
@@ -43,6 +46,9 @@ R = TypeVar("R")
 PSEUDO_FILESYSTEMS = {"tmpfs", "devtmpfs", "overlay", "squashfs", "nsfs", "efivarfs"}
 
 PRESSURE = ("cpu", "memory", "io")
+
+# The field of a row of k8s_top_pods that each value of its argument sort sorts by.
+TOP_SORT = {"cpu": "cpu_cores", "memory": "memory_bytes"}
 
 
 def ask(fn: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
@@ -355,6 +361,26 @@ class ReadTools:
             ToolError: the node is not in the site; the pattern has a wrong form. A failure of ktest-api (SSH,
                 a command, the API, the time) also gives a ToolError with its message."""
         return {"items": as_dicts(ask(self._node(node).dpkg.packages, pattern))}
+
+    def node_apt_history(self, node: str, package: str | None = None, since: str | None = None) -> dict[str, Any]:
+        """The apt runs of a node from /var/log/apt/history.log and its rotated files, newest first: the start
+        and the end, the command line, the user, the error, and the changes (install, upgrade, downgrade,
+        reinstall, remove, purge) with the package, the architecture, the old and new versions, and
+        automatic (a dependency). The times are the local time of the node, as apt writes them. package:
+        only the events that change this package (a name, or name:arch). since: only the events that start
+        at this local time of the node or later, for example "2026-12-01 10:00:00". The items are newest
+        first, so the first page has the newest events.
+        Filters: package, since.
+
+        Returns:
+            items: the events. They are empty if the node has no apt history, or if none matches.
+
+        Raises:
+            ToolError: the node is not in the site; package or since has a wrong form. A failure of
+                ktest-api (SSH, a command, the time) also gives a ToolError with its message."""
+        start = local_time(since) if since is not None else None
+        events = ask(self._node(node).dpkg.history, since=start, package=package)
+        return {"items": [apt_row(e) for e in events]}
 
     def node_kernel_problems(self, node: str, boot: int | None = 0, tail: int | None = None) -> dict[str, Any]:
         """A short form for common kernel problems: hung tasks, OOM kills, Oops and BUG, lockups,
@@ -705,6 +731,19 @@ class ReadTools:
                 also gives a ToolError with its message."""
         return plain(ask(self._node(node).facts))
 
+    def node_kernel_cmdline(self, node: str) -> dict[str, Any]:
+        """The parameters of the kernel command line of the running kernel (/proc/cmdline), as the kernel
+        reads them. A flag (a parameter with no "=") has the value null.
+
+        Returns:
+            params: the last value of each parameter; params_all: each value of each parameter, in the order
+            of the line (a parameter can be on the line more than once, for example console).
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time) also
+                gives a ToolError with its message."""
+        return plain(ask(self._node(node).kernel_cmdline))
+
     def node_devices(self, node: str) -> dict[str, Any]:
         """The NICs of a node: each device behind an interface (the address, the bus, the driver, the role pf,
         vf or device, and the NUMA node), with its interfaces. Each interface has the driver, the driver
@@ -887,9 +926,13 @@ class ReadTools:
         limit: int | None = None,
         include_raw: bool = False,
     ) -> dict[str, Any]:
-        """The pods, with the state as the STATUS column of kubectl, ready, restarts and the node. The API
-        sends only the first `limit` pods. Bound: the list_items of the profile; a larger value or no value
-        gives it. include_raw=true adds raw to each item: the API object, with the values removed as in k8s_get.
+        """The pods, with the state as the STATUS column of kubectl, ready, restarts and the node. Each pod
+        also has its owner ("Kind/name"), its node_selector and tolerations (where it can run), unschedulable
+        (the message of the scheduler, or null), start_time, qos_class, priority_class, and its containers:
+        the state and its reason (for example CrashLoopBackOff), the exit code, the last terminated state (for
+        example OOMKilled), the restarts, the requests and the limits. The API sends only the first `limit`
+        pods. Bound: the list_items of the profile; a larger value or no value gives it. include_raw=true adds
+        raw to each item: the API object, with the values removed as in k8s_get.
         Filters: namespace, selector, node, limit.
 
         Returns:
@@ -903,6 +946,32 @@ class ReadTools:
         size = bound(limit, self.profile.bounds.list_items, "limit")
         pods = ask(self.api.k8s.pods, namespace=namespace, selector=selector, node=node, limit=size, raw=include_raw)
         return {"truncated": pods.truncated, "items": [api_row(plain(p), p.raw) for p in pods]}
+
+    def k8s_workloads(
+        self,
+        kind: Literal["Deployment", "StatefulSet", "DaemonSet"],
+        namespace: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """The Deployments, StatefulSets or DaemonSets and their rollout: the pods that they want (desired),
+        and the pods that are ready, updated (the newest template) and available; rolled_out (the controller
+        has seen the newest spec and each desired pod is updated, ready and available); and the node_selector
+        of the pod template (where the pods can run). namespace: only that namespace; null: all namespaces.
+        The API sends only the first `limit` workloads. Bound: the list_items of the profile; a larger value
+        or no value gives it.
+        Filters: kind, namespace, limit.
+
+        Returns:
+            truncated (true if the limit cut the list: the API has more) and the items. The items are empty
+            if none matches.
+
+        Raises:
+            ToolError: limit is less than 1; kind is not Deployment, StatefulSet or DaemonSet; a namespace has
+                a wrong form; the API refuses the call. A failure of ktest-api (the API, the time) also gives a
+                ToolError with its message."""
+        size = bound(limit, self.profile.bounds.list_items, "limit")
+        found = ask(self.api.k8s.workloads, kind, namespace=namespace, limit=size)
+        return {"truncated": found.truncated, "items": [workload_row(w) for w in found]}
 
     def k8s_service_endpoints(self, namespace: str, name: str) -> dict[str, Any] | None:
         """A Service and its endpoints, from its EndpointSlices: the type, the cluster IP, the ports (name
@@ -936,13 +1005,18 @@ class ReadTools:
         return {"truncated": nodes.truncated, "items": [top_node_row(self.api, n) for n in nodes]}
 
     def k8s_top_pods(
-        self, node: str | None = None, namespace: str | None = None, limit: int | None = None
+        self,
+        node: str | None = None,
+        namespace: str | None = None,
+        limit: int | None = None,
+        sort: Literal["cpu", "memory"] = "cpu",
     ) -> dict[str, Any]:
-        """The pods that use the most CPU now, as `kubectl top pods`, busiest first: the node, the namespace,
-        the name, cpu_cores, memory_bytes (the working set) and the containers. The kubelet measures the
-        values; the cluster needs no metrics-server. node: only the pods of that node (the Kubernetes name).
-        namespace: only the pods of that namespace. limit: the first `limit` pods. Bound: the list_items of
-        the profile; a larger value or no value gives it.
+        """The pods that use the most CPU or memory now, as `kubectl top pods`, busiest first: the node, the
+        namespace, the name, cpu_cores, memory_bytes (the working set) and the containers. The kubelet
+        measures the values; the cluster needs no metrics-server. node: only the pods of that node (the
+        Kubernetes name). namespace: only the pods of that namespace. sort: "cpu" (cpu_cores) or "memory"
+        (memory_bytes). limit: the first `limit` pods after the sort. Bound: the list_items of the profile;
+        a larger value or no value gives it.
         Filters: node, namespace, limit.
 
         Returns:
@@ -950,9 +1024,9 @@ class ReadTools:
             kubelet did not answer, with the cause, or null; items: the pods. They are empty if none matches.
 
         Raises:
-            ToolError: limit is less than 1; the node is not in the API; a name has a wrong form; the API
-                refuses the call. A failure of ktest-api (the API, the time) also gives a ToolError with its
-                message."""
+            ToolError: limit is less than 1; sort is not "cpu" or "memory" (the server checks the type); the
+                node is not in the API; a name has a wrong form; the API refuses the call. A failure of ktest-api
+                (the API, the time) also gives a ToolError with its message."""
         size = bound(limit, self.profile.bounds.list_items, "limit")
         if node is not None:
             names, more = [node], False
@@ -974,7 +1048,7 @@ class ReadTools:
                     raise ToolError(f"no node {node!r} in the API")
                 continue
             rows += [{"node": usage.node, **plain(p)} for p in usage.pods if namespace in (None, p.namespace)]
-        rows.sort(key=lambda r: r["cpu_cores"] or 0.0, reverse=True)
+        rows.sort(key=lambda r: r[TOP_SORT[sort]] or 0, reverse=True)
         return {
             "truncated": more or len(rows) > size,
             "failed_nodes": "; ".join(failed) or None,
@@ -1170,6 +1244,51 @@ def event_row(e: Event) -> dict[str, Any]:
     return api_row(row, e.raw)
 
 
+def workload_row(w: Workload) -> dict[str, Any]:
+    """Make the row of a workload for k8s_workloads. Returns the row. Raises nothing."""
+    return {
+        "kind": w.kind,
+        "namespace": w.namespace,
+        "name": w.name,
+        "desired": w.desired,
+        "ready": w.ready,
+        "updated": w.updated,
+        "available": w.available,
+        "rolled_out": w.rolled_out,
+        "node_selector": w.node_selector,
+    }
+
+
+def apt_row(e: deb.AptEvent) -> dict[str, Any]:
+    """Make the row of an apt event for node_apt_history: the times as "YYYY-MM-DD HH:MM:SS" (the local time
+    of the node). Returns the row. Raises nothing."""
+    return {
+        "start": e.start.isoformat(sep=" "),
+        "end": e.end.isoformat(sep=" ") if e.end is not None else None,
+        "commandline": e.commandline,
+        "requested_by": e.requested_by,
+        "error": e.error,
+        "changes": as_dicts(e.changes),
+    }
+
+
+def local_time(text: str) -> datetime.datetime:
+    """Read a local time of a node, for example "2026-12-01 10:00:00" or "2026-12-01".
+
+    Returns:
+        The datetime, without a time zone.
+
+    Raises:
+        ToolError: the text is not an ISO 8601 date or time, or it has a time zone."""
+    try:
+        found = datetime.datetime.fromisoformat(text)
+    except ValueError as e:
+        raise ToolError(f"since {text[:40]!r} is not a time such as 2026-12-01 10:00:00") from e
+    if found.tzinfo is not None:
+        raise ToolError("since must be the local time of the node, without a time zone")
+    return found
+
+
 def node_row(n: K8sNode) -> dict[str, Any]:
     """Get the fields of a Node object that tell its health, from the typed fields of K8sNode.
 
@@ -1204,10 +1323,12 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
 - Network: node_interfaces, node_link (one interface, VXLAN settings), node_routes, node_route_rules, node_sockets,
   node_neighbors, node_fdb (VXLAN and bridge FDB), node_iptables_chains, then node_iptables for the rules of a chain.
   NICs, drivers and firmware: node_devices.
-- The host: node_facts (OS, kernel, CPUs, memory, uptime, clock sync).
+- The host: node_facts (OS, kernel, CPUs, memory, uptime, clock sync), node_kernel_cmdline, node_packages, and
+  node_apt_history (what apt installed, upgraded or removed, and when).
 - Containers without the API: node_containers, node_container_logs (the ID of node_containers), node_sandboxes,
   node_images.
 - Resource use: k8s_top_nodes and k8s_top_pods (from the kubelet, no metrics-server needed).
+- Rollouts and where the pods can run: k8s_workloads (node_selector), k8s_pods (owner, node_selector, tolerations).
 - A Service and its endpoints: k8s_service_endpoints.
 - One systemd unit: node_unit. The kernel: node_conntrack (a full table drops packets), node_modules,
   node_sysctls (the values of sysctls; node_file also reads one).
