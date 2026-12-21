@@ -10,8 +10,7 @@ A profile has three parts:
   certificate paths and the time. The permissions of the SSH user are a second limit of the file reads.
 - bounds: the Bounds. Each bounded tool gives its Bounds value to ktest-api as the size parameter of
   the call (limit=, tail=, max_bytes=). ktest-api has no size cap of its own.
-- tools and rate_limit: ktest-mcp uses them.
-  tools decides which methods of ktest-api an agent can reach.
+- tools: ktest-mcp uses it. It decides which methods of ktest-api an agent can reach.
 
 No tool reaches node.run() or netns.run(): ktest-api cannot judge an arbitrary command.
 
@@ -45,6 +44,7 @@ class Bounds:
     log_bytes: int  # k8s_logs, node_container_logs: the bytes (max_bytes)
     ci_log_bytes: int  # ci_build_log: the bytes of a build log that the tool reads (max_bytes)
     iptables_rules: int  # node_iptables: the first rules of a chain (limit)
+    text_arg_chars: int  # each free-text argument (node_journal text, node_processes name): the most characters
 
 
 @dataclasses.dataclass(frozen=True)
@@ -54,7 +54,6 @@ class Profile:
     tools: tuple[type, ...]  # the tool classes
     limits: Limits  # the guards that ktest-api enforces
     bounds: Bounds  # the most data of one tool call
-    rate_limit: int | None  # the most calls of each tool in each minute; None: no limit
 
 
 # node_file reads only a path that matches one of these patterns (fnmatch: "*" also matches "/"). ktest-api
@@ -131,8 +130,8 @@ PROFILES: dict[str, Profile] = {
             log_bytes=1 << 20,
             ci_log_bytes=200_000_000,
             iptables_rules=500,
+            text_arg_chars=200,
         ),
-        rate_limit=None,
     ),
     # The read tools, and the probes between two pods. A probe sends test packets and changes no state.
     "diagnose": Profile(
@@ -152,7 +151,7 @@ PROFILES: dict[str, Profile] = {
             log_bytes=1 << 20,
             ci_log_bytes=200_000_000,
             iptables_rules=500,
+            text_arg_chars=200,
         ),
-        rate_limit=None,
     ),
 }

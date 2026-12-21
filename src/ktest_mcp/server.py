@@ -30,7 +30,6 @@ import inspect
 import json
 import logging
 import os
-import time
 from typing import Any, override
 
 import uvicorn
@@ -41,7 +40,7 @@ from mcp.types import CallToolResult, ToolAnnotations
 from ktest_api import Platform, concourse
 
 from .http import http_address, http_app, loopback, read_token
-from .limits import NodeLocks, RateLimit
+from .limits import NodeLocks
 from .profiles import PROFILES, Profile
 from .probe import ProbeTools
 from .tools import INSTRUCTIONS, ReadTools, tool_names
@@ -67,17 +66,15 @@ class AuditedServer(MCPServer):
 
     - It refuses an argument that the tool does not have, before the call.
       Thus a long argument cannot push the other arguments out of the line.
-    - With a RateLimit, it refuses a call over the limit.
     - A node tool (node_*) runs alone on its node. The calls for one node wait for each other.
     - The lock is the lock of the node that the Platform finds. A name and an address of one node share one lock.
     - A name that is not a node gets no lock. The tool refuses it."""
 
-    def __init__(self, profile: str, api: Platform, rate_limit: RateLimit | None = None) -> None:
+    def __init__(self, profile: str, api: Platform) -> None:
         """Make the server for the profile and the Platform. It has no tools yet. Raises nothing."""
         super().__init__("ktest-mcp", instructions=INSTRUCTIONS)
         self.profile = profile
         self.api = api
-        self.rate_limit = rate_limit
         self.node_locks = NodeLocks()
         self.params: dict[str, set[str]] = {}  # the parameter names of each tool
 
@@ -95,8 +92,8 @@ class AuditedServer(MCPServer):
             The result of MCPServer.call_tool.
 
         Raises:
-            ToolError: as MCPServer.call_tool; the call has an argument that the tool does not have; or the
-                call is over the rate limit. The log line tells "error" then. An unexpected exception in
+            ToolError: as MCPServer.call_tool, or the call has an argument that the tool does not have. The
+                log line tells "error" then. An unexpected exception in
                 the tool becomes a ToolError "internal error in <tool>: <type>: <message>"; the log has
                 its traceback."""
         outcome, size = "error", 0
@@ -105,8 +102,6 @@ class AuditedServer(MCPServer):
         try:
             if unknown:
                 raise ToolError(f"{name}: {len(unknown)} arguments that the tool does not have")
-            if self.rate_limit is not None:
-                self.rate_limit.count(name, time.monotonic())
             node = arguments.get("node")
             found = self.api.node(node) if name.startswith("node_") and isinstance(node, str) else None
             if found is not None:
@@ -161,7 +156,6 @@ def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | 
 
     - name is the name of the profile for the log.
     - Without a Concourse, the server has no ci_build_log.
-    - With the rate_limit of the profile, each tool takes at most that many calls per minute.
     - It logs the count of the tools.
 
     Returns:
@@ -171,7 +165,7 @@ def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | 
         Nothing."""
     objects: dict[type, object] = {ReadTools: ReadTools(api, profile, ci), ProbeTools: ProbeTools(api)}
     skip = set() if ci is not None else {"ci_build_log"}
-    server = AuditedServer(name, api, RateLimit(profile.rate_limit) if profile.rate_limit else None)
+    server = AuditedServer(name, api)
     counts = []
     for cls in profile.tools:
         names = [n for n in tool_names(cls) if n not in skip]

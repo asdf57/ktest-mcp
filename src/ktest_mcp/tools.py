@@ -18,7 +18,6 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ktest_api import Device, Error, Event, Interface, JSONError, K8sNode, Node, Platform, Table, concourse
 
-from .limits import TEXT_LIMIT
 from .redact import ReadKind, api_version, redact
 
 if TYPE_CHECKING:
@@ -195,7 +194,7 @@ class ReadTools:
     ) -> dict[str, Any]:
         """The journal entries of a node. boot: 0 is the current boot, -1 the previous, null all boots.
         since/until: a journalctl time ("-10m", "2026-12-15 10:00:00"). text: only the entries whose
-        message contains this text (literal, case-sensitive, at most 200 characters). priority: for
+        message contains this text (literal, case-sensitive, at most the text_arg_chars of the profile). priority: for
         example "err" or "0..3". kernel=true gives the kernel messages (as dmesg). t is the seconds
         since the boot. tail: the node sends only the newest `tail` entries that match. Bound: the
         journal_entries of the profile; a larger value or no value gives it. Older entries are expected:
@@ -209,8 +208,9 @@ class ReadTools:
             ToolError: the node is not in the site; text has a wrong length; tail is less than 1; a unit,
                 a priority or a time has a wrong form. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        if text is not None and not 1 <= len(text) <= TEXT_LIMIT:
-            raise ToolError(f"text must have 1 to {TEXT_LIMIT} characters")
+        chars = self.profile.bounds.text_arg_chars
+        if text is not None and not 1 <= len(text) <= chars:
+            raise ToolError(f"text must have 1 to {chars} characters")
         size = bound(tail, self.profile.bounds.journal_entries, "tail")
         j = ask(
             self._node(node).journal.entries,
@@ -254,10 +254,11 @@ class ReadTools:
             The processes. The list is empty if no process matches.
 
         Raises:
-            ToolError: the node is not in the site; name has more than 200 characters. A failure of ktest-api
-                (SSH, a command, the API, the time) also gives a ToolError with its message."""
-        if len(name) > TEXT_LIMIT:
-            raise ToolError(f"name must have at most {TEXT_LIMIT} characters")
+            ToolError: the node is not in the site; name is longer than the text_arg_chars of the profile. A
+                failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
+        chars = self.profile.bounds.text_arg_chars
+        if len(name) > chars:
+            raise ToolError(f"name must have at most {chars} characters")
         return as_dicts(ask(self._node(node).processes, re.escape(name)))
 
     def node_packages(self, node: str, pattern: str = "*") -> list[dict[str, Any]]:

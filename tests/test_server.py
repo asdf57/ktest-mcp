@@ -19,7 +19,7 @@ from ktest_api.cri import Container
 from ktest_api.device import Device, Mlx
 from ktest_api.net import ProbeResult, TcState
 from ktest_api import Error, Event, FileContent, Items, Journal, JSONError, K8sNode, Limits, LogText, Refused
-from ktest_mcp.limits import NodeLocks, RateLimit
+from ktest_mcp.limits import NodeLocks
 from ktest_mcp import profiles
 from ktest_mcp.profiles import PROFILES, Bounds, Profile
 from ktest_mcp.redact import REMOVED, api_version, redact
@@ -297,6 +297,7 @@ class ProfileTest(unittest.TestCase):
             "log_bytes": 1 << 20,
             "ci_log_bytes": 200_000_000,
             "iptables_rules": 500,
+            "text_arg_chars": 200,
         }
         self.assertEqual(dataclasses.asdict(READ.bounds), expected)
         self.assertEqual(DIAGNOSE.bounds, READ.bounds)
@@ -617,28 +618,6 @@ class RefusalTest(unittest.TestCase):
         for name, kwargs in wrong:
             with self.assertRaises(ToolError, msg=f"{name} {kwargs}"):
                 getattr(tools, name)(**kwargs)
-
-
-class RateLimitTest(unittest.TestCase):
-    def test_a_sliding_window_for_each_tool(self) -> None:
-        limit = RateLimit(2)
-        limit.count("nodes", 0.0)
-        limit.count("nodes", 10.0)
-        limit.count("k8s_nodes", 10.0)  # another tool has its own window
-        with self.assertRaisesRegex(ToolError, "rate limit: 2 calls per minute"):
-            limit.count("nodes", 59.0)
-        limit.count("nodes", 60.0)  # the call at 0.0 is out of the window
-        with self.assertRaisesRegex(ToolError, "rate limit"):
-            limit.count("nodes", 69.0)
-
-    def test_the_server_refuses_a_call_over_the_limit(self) -> None:
-        with self.assertLogs("ktest_mcp"):
-            server = build("read", dataclasses.replace(READ, rate_limit=1), no_nodes())
-        with self.assertLogs("ktest_mcp"):
-            call(server, "nodes", {})
-        with self.assertLogs("ktest_mcp") as logs, self.assertRaisesRegex(ToolError, "rate limit: 1 calls per minute"):
-            call(server, "nodes", {})
-        self.assertIn("call nodes {} unknown=0 profile=read error size=0", logs.output[-1])
 
 
 class Overlap:
