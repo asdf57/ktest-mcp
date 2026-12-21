@@ -203,7 +203,7 @@ elif words == ["lscpu", "-J"]:
     print(json.dumps({"lscpu": [{"field": "CPU(s):", "data": "2"}, {"field": "Model name:", "data": "fake"}]}))
 elif words == ["timedatectl", "show"]:
     print("NTPSynchronized=yes")
-elif words == ["timedatectl", "timesync-status"]:
+elif words == ["timeout", "-k", "1", "5", "timedatectl", "timesync-status"]:
     print("Failed to query server: The name org.freedesktop.timesync1 was not provided", file=sys.stderr)
     sys.exit(1)
 elif words == ["crictl", "pods", "-o", "json"]:

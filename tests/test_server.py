@@ -151,7 +151,7 @@ COMMANDS: dict[str, list[list[str]]] = {
         + ["/etc/os-release", "/proc/meminfo", "/proc/stat", "/proc/uptime"],
         ["lscpu", "-J"],
         ["timedatectl", "show"],
-        ["timedatectl", "timesync-status"],
+        ["timeout", "-k", "1", "5", "timedatectl", "timesync-status"],
     ],
     "node_devices": [["ip", "-j", "-d", "addr", "show"], ["ls", "-1", "--", "/sys/class/net"]],
     "node_container_logs": [
