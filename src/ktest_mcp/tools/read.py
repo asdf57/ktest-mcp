@@ -7,7 +7,7 @@ tests/tool_enforcement/test_no_run.py fails if one does.
 The Limits of the profile (ktest-api) refuse a kind or a path. The Bounds of the profile bound the size:
 each call of ktest-api that can return much data gets its size parameter (limit=, tail=, max_bytes=) from
 bound(). tests/tool_enforcement/test_bounds.py fails if a call has no size parameter.
-A tool has no numeric default of its own."""
+A tool has no default size of its own."""
 
 import collections
 import re
@@ -64,7 +64,8 @@ if TYPE_CHECKING:
 
 
 class ReadTools:
-    """The tools that only read. Each public method is a tool, and the server always offers it."""
+    """The tools that only read. Each public method is a tool. Without a Concourse, the server leaves out
+    ci_builds and ci_build_log."""
 
     category: ClassVar[str] = "read"
     read_only: ClassVar[bool] = True
@@ -114,7 +115,7 @@ class ReadTools:
         text_arg_chars of the profile). priority: for example "err" or "0..3". kernel=true gives the kernel
         messages (as dmesg). t is the seconds since the boot. tail: the node sends only the newest `tail`
         entries that match. Bound: the journal_entries of the profile; a larger value or no value gives it.
-        Older entries are expected: use since/until for an earlier time.
+        Older entries are expected: use since/until for an earlier time. journalctl runs under sudo.
         Filters: units, match, boot, since, until, priority, kernel, tail.
 
         Returns:
@@ -122,9 +123,10 @@ class ReadTools:
             are empty if nothing matches or the boot is not in the journal.
 
         Raises:
-            ToolError: the node is not in the site; match has a wrong length; tail is less than 1; a unit
-                is a glob (it has *, ? or [); a unit, a priority or a time has a wrong form. A failure of
-                ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
+            ToolError: the node is not in the site; match is empty, longer than the text_arg_chars of the
+                profile, or has a NUL; tail is less than 1; a unit is a glob (it has *, ? or [); a unit, a
+                priority or a time has a wrong form. A failure of ktest-api (SSH, a command, the time) also gives
+                a ToolError with its message."""
         check_match(match, self.profile.bounds.text_arg_chars)
         exact_units(units or [])
         size = bound(tail, self.profile.bounds.journal_entries, "tail")
@@ -148,9 +150,8 @@ class ReadTools:
         - The tool reads as the SSH user, without sudo.
         - The answer has at most the file_bytes of the profile (Bounds). truncated tells if the file is longer.
         - A read that does not end in the max_seconds of the profile (a FIFO) fails.
-        - If the profile has the file filter (read, diagnose), the tool removes the key material: the
-          client-key-data and the token of each user of a kubeconfig (/etc/kubernetes/*.conf), and the content
-          of a .key file.
+        - If the profile allows a kubeconfig or a .key file and has the file filter, the tool removes the key
+          material: client-key-data and token of a kubeconfig, and the content of a .key file.
 
         Returns:
             null if the file does not exist. Else truncated and text: the content.
@@ -165,7 +166,8 @@ class ReadTools:
         return file_row(found, self.profile.filters)
 
     def node_processes(self, node: str, name: str = "") -> dict[str, Any]:
-        """The processes on a node whose command name contains name (literal; empty: all). Each has
+        """The processes on a node whose command name contains name (literal; empty: all). The command name
+        has at most 15 characters (for example "kube-controller"): give at most 15. Each has
         its state as the STAT column of ps (R, S, D, Z, ...), its age in seconds and its command line. The
         command line is not filtered: it can hold a secret that a program got as an argument.
         Filters: name.
@@ -175,7 +177,7 @@ class ReadTools:
 
         Raises:
             ToolError: the node is not in the site; name is longer than the text_arg_chars of the profile. A
-                failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
+                failure of ktest-api (SSH, a command, the time) also gives a ToolError with its message."""
         chars = self.profile.bounds.text_arg_chars
         if len(name) > chars:
             raise ToolError(f"name must have at most {chars} characters")
@@ -191,7 +193,7 @@ class ReadTools:
 
         Raises:
             ToolError: the node is not in the site; the pattern has a wrong form. A failure of ktest-api (SSH,
-                a command, the API, the time) also gives a ToolError with its message."""
+                a command, the time) also gives a ToolError with its message."""
         return {"items": as_dicts(ask(self._node(node).dpkg.packages, pattern))}
 
     def node_apt_history(self, node: str, package: str | None = None, since: str | None = None) -> dict[str, Any]:
@@ -200,8 +202,8 @@ class ReadTools:
         reinstall, remove, purge) with the package, the architecture, the old and new versions, and
         automatic (a dependency). The times are the local time of the node, as apt writes them. package:
         only the events that change this package (a name, or name:arch). since: only the events that start
-        at this local time of the node or later, for example "2026-12-01 10:00:00". The items are newest
-        first, so the first page has the newest events.
+        at this local time of the node or later, for example "2026-12-01 10:00:00". The first page has the
+        newest events.
         Filters: package, since.
 
         Returns:
@@ -219,7 +221,7 @@ class ReadTools:
         segfaults, disk I/O errors, a full conntrack table. boot: 0 is the current boot, -1 the previous,
         null all boots. For other messages, or the messages around one, use node_journal with kernel=true
         and since/until. tail: the node sends only the newest `tail` entries that match. Bound: the
-        journal_entries of the profile; a larger value or no value gives it.
+        journal_entries of the profile; a larger value or no value gives it. journalctl runs under sudo.
         Filters: boot, tail.
 
         Returns:
@@ -228,7 +230,7 @@ class ReadTools:
 
         Raises:
             ToolError: the node is not in the site; tail is less than 1. A failure of ktest-api (SSH, a
-                command, the API, the time) also gives a ToolError with its message."""
+                command, the time) also gives a ToolError with its message."""
         size = bound(tail, self.profile.bounds.journal_entries, "tail")
         j = ask(self._node(node).journal.kernel_problems, boot=boot, tail=size)
         return {"tail": size, "items": as_dicts(j.entries)}
@@ -236,13 +238,13 @@ class ReadTools:
     def node_journal_boots(self, node: str) -> dict[str, Any]:
         """The boots in the journal of a node, oldest first. index is the boot for node_journal. The
         times of the first and last entry are Unix seconds; the last entry before a crash is the last
-        sign of life.
+        sign of life. journalctl runs under sudo.
 
         Returns:
             items: the boots.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         return {"items": as_dicts(ask(self._node(node).journal.boots))}
 
@@ -256,7 +258,7 @@ class ReadTools:
 
         Raises:
             ToolError: the node is not in the site, or /proc/meminfo or /proc/loadavg has a wrong form. A
-                failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its
+                failure of ktest-api (SSH, a command, the time) also gives a ToolError with its
                 message."""
         n = self._node(node)
         size = self.profile.bounds.file_bytes
@@ -279,7 +281,7 @@ class ReadTools:
             items: one row for each mount, with used_percent (0 if the size is 0).
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         found = ask(self._node(node).filesystems)
         return {
@@ -293,13 +295,13 @@ class ReadTools:
     def node_certificates(self, node: str) -> dict[str, Any]:
         """The Kubernetes certificates of a node (the exact paths of allowed_certificate_paths in the profile) with
         their end date and the days that are left. A path that does not exist on the node is not in the list. A
-        pattern (with "*", "?" or "[") is not read: it only allows a real path.
+        pattern (with "*", "?" or "[") is not read: it only allows a real path. openssl runs under sudo.
 
         Returns:
             items: the certificates. They are empty if the node has none of the paths.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         n = self._node(node)
         now = time.time()
@@ -314,26 +316,27 @@ class ReadTools:
 
     def node_iptables_chains(self, node: str, table: Table = "filter") -> dict[str, Any]:
         """The IPv4 iptables chains of a table of a node, and the number of rules of each chain. table: filter,
-        nat, mangle, raw or security. node_iptables gives the rules of one chain.
+        nat, mangle, raw or security. node_iptables gives the rules of one chain. iptables-save runs under sudo.
 
         Returns:
             table, and items: the chain and its rule_count, in the order of iptables-save.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         chains = ask(self._node(node).netns.iptables, table)
         return {"table": table, "items": [{"chain": c, "rule_count": len(r)} for c, r in chains.items()]}
 
     def node_iptables(self, node: str, chain: str, table: Table = "filter") -> dict[str, Any] | None:
         """The IPv4 iptables rules of one chain of a table of a node, in the form of iptables-save. table:
-        filter, nat, mangle, raw or security. node_iptables_chains gives the chains.
+        filter, nat, mangle, raw or security. node_iptables_chains gives the chains. iptables-save runs under
+        sudo.
 
         Returns:
             table, chain, and items: the rules. null if the table has no such chain.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         chains = ask(self._node(node).netns.iptables, table)
         if chain not in chains:
@@ -351,7 +354,7 @@ class ReadTools:
             items: the chains. They are empty if the node has no nftables rules.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         found = ask(self._node(node).netns.nftables)
         return {"items": [nft_chain_row(c) for c in found.chains if family in (None, c.family)]}
@@ -366,7 +369,7 @@ class ReadTools:
             family, table, chain, and items: the rules. null if the node has no such chain.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         found = ask(self._node(node).netns.nftables)
         if not any((c.family, c.table, c.name) == (family, table, chain) for c in found.chains):
@@ -377,16 +380,16 @@ class ReadTools:
     def node_containers(
         self, node: str, state: str | None = None, pod: str | None = None, name: str | None = None
     ) -> dict[str, Any]:
-        """The containers of the container runtime on a node, also the exited ones, oldest first. The filters:
-        state (created, running, exited or unknown), pod (the exact name of the pod) and name (the exact name
-        of the container in its pod). It works also when the API server is down.
+        """The containers of the container runtime on a node, also the exited ones, oldest first. state: created,
+        running, exited or unknown. pod: the exact name of the pod. name: the exact name of the container in its
+        pod. It works also when the API server is down. crictl runs under sudo.
         Filters: state, pod, name.
 
         Returns:
             items: the containers. They are empty if none matches.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         found = ask(self._node(node).cri.containers, state=state)
         return {"items": as_dicts([c for c in found if pod in (None, c.pod_name) and name in (None, c.name)])}
@@ -394,15 +397,17 @@ class ReadTools:
     def node_images(self, node: str, name: str | None = None) -> dict[str, Any]:
         """The container images of the container runtime on a node (crictl images): the ID, the tags, the
         digests, the size in bytes and pinned (null if crictl does not show it). name: only the images with a
-        tag or a digest that contains this text (literal, at most the text_arg_chars of the profile).
+        tag or a digest that contains this text (literal, at most the text_arg_chars of the profile). crictl
+        runs under sudo.
         Filters: name.
 
         Returns:
             items: the images. They are empty if none matches.
 
         Raises:
-            ToolError: the node is not in the site; name is too long. A failure of ktest-api (SSH, a command,
-                the time) also gives a ToolError with its message."""
+            ToolError: the node is not in the site; name is longer than the text_arg_chars of the profile, or
+                has a NUL. A failure of ktest-api (SSH, a command, the time) also gives a ToolError with its
+                message."""
         literal(name, self.profile.bounds.text_arg_chars, "name")
         found = ask(self._node(node).cri.images)
         return {"items": as_dicts([i for i in found if name is None or any(name in t for t in i.tags + i.digests)])}
@@ -411,7 +416,7 @@ class ReadTools:
         """The pod sandboxes of the container runtime on a node (crictl pods), oldest first: the ID, the pod, the
         namespace, the state (ready or notready), the attempt, the labels and the annotations. created is seconds
         since the boot. It works also when the API server is down. The tool removes the annotation
-        kubectl.kubernetes.io/last-applied-configuration: it can hold a secret.
+        kubectl.kubernetes.io/last-applied-configuration: it can hold a secret. crictl runs under sudo.
         Filters: namespace, state.
 
         Returns:
@@ -466,8 +471,9 @@ class ReadTools:
             items: the modules. They are empty if none matches.
 
         Raises:
-            ToolError: the node is not in the site; name is too long. A failure of ktest-api (SSH, a command,
-                the time) also gives a ToolError with its message."""
+            ToolError: the node is not in the site; name is longer than the text_arg_chars of the profile, or
+                has a NUL. A failure of ktest-api (SSH, a command, the time) also gives a ToolError with its
+                message."""
         literal(name, self.profile.bounds.text_arg_chars, "name")
         found = ask(self._node(node).kernel_modules)
         return {"items": as_dicts([m for m in found if name is None or name in m.name])}
@@ -501,7 +507,7 @@ class ReadTools:
             items: the interfaces.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         return {"items": as_dicts(ask(self._node(node).netns.interfaces))}
 
@@ -514,7 +520,7 @@ class ReadTools:
             The interface, or null if the node has no interface with this name.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         found = ask(self._node(node).netns.interface, interface)
         return plain(found) if found is not None else None
@@ -532,8 +538,9 @@ class ReadTools:
             and items: the counters. null if the node has no interface with this name.
 
         Raises:
-            ToolError: the node is not in the site; match has a wrong length. A failure of ktest-api (SSH, a
-                command, the time) also gives a ToolError with its message."""
+            ToolError: the node is not in the site; match is empty, longer than the text_arg_chars of the
+                profile, or has a NUL. A failure of ktest-api (SSH, a command, the time) also gives a ToolError
+                with its message."""
         check_match(match, self.profile.bounds.text_arg_chars)
         found = ask(self._node(node).netns.interface, interface)
         if found is None:
@@ -561,7 +568,7 @@ class ReadTools:
 
         Raises:
             ToolError: the node is not in the site; the interface name has a wrong form. A failure of
-                ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
+                ktest-api (SSH, a command, the time) also gives a ToolError with its message."""
         found = ask(self._node(node).netns.fdb, interface)
         return {"items": as_dicts(found)} if found is not None else None
 
@@ -574,7 +581,7 @@ class ReadTools:
             items: the entries. They are empty if none matches.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         found = ask(self._node(node).netns.neighbors)
         return {"items": as_dicts([n for n in found if interface in (None, n.device)])}
@@ -589,7 +596,7 @@ class ReadTools:
             items: the sockets. They are empty if no socket listens.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         return {"items": as_dicts(ask(self._node(node).netns.sockets))}
 
@@ -603,7 +610,7 @@ class ReadTools:
             items: the routes.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         return {"items": as_dicts(ask(self._node(node).netns.routes))}
 
@@ -615,7 +622,7 @@ class ReadTools:
             items: the rules.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         return {"items": as_dicts(ask(self._node(node).netns.route_rules))}
 
@@ -629,7 +636,7 @@ class ReadTools:
             The facts.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         return plain(ask(self._node(node).facts))
 
@@ -656,7 +663,7 @@ class ReadTools:
             items: the devices. They are empty if no interface has a device (a VM with virtio has one).
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         n = self._node(node)
         interfaces = {i.name: i for i in ask(n.netns.interfaces)}
@@ -675,14 +682,19 @@ class ReadTools:
         """The log of a container from the container runtime of a node (crictl logs): also for an exited
         container, and when the API server is down. container: the ID of node_containers, or a prefix of it.
         The stdout and the stderr are in the order of the times. Each line starts with its time (RFC 3339, UTC).
-        tail: the last `tail` lines (with match: the last `tail` matches). Bound: the log_lines of the profile;
-        a larger value or no value gives it. since/until: RFC 3339 times with a zone, for example
-        "2026-12-20T10:00:00Z": only the lines from since to until (both included). match: only the lines that contain
-        this text (plain text, case-sensitive, at most the text_arg_chars of the profile). context: with match, also
-        this many lines before and after each match (0 to the log_context of the profile); a line "--" separates
-        the groups. Without until and match, the source sends at most the log_bytes of the profile. With until or
-        match, the tool reads at most the log_scan_bytes of the profile from since on, and filters the lines; until
-        does not stop the read. The answer has at most the log_bytes of the profile, from the start of the lines.
+        crictl runs under sudo.
+        - tail: the last `tail` lines (with match: the last `tail` matches). Bound: the log_lines of the profile;
+          a larger value or no value gives it.
+        - since/until: RFC 3339 times with a zone, for example "2026-12-20T10:00:00Z". Only the lines from since
+          to until (both included).
+        - match: only the lines that contain this text (plain text, case-sensitive, at most the text_arg_chars
+          of the profile).
+        - context: with match, also this many lines before and after each match (0 to the log_context of the
+          profile). A line "--" separates the groups.
+        - Without until and match, the source sends at most the log_bytes of the profile.
+        - With until or match, the tool reads at most the log_scan_bytes of the profile from since on (without
+          since: from the start of the log), and filters the lines. until does not stop the read.
+        - The answer has at most the log_bytes of the profile, from the start of the lines.
         Filters: tail, since, until, match, context.
 
         Returns:
@@ -691,9 +703,9 @@ class ReadTools:
 
         Raises:
             ToolError: the node is not in the site; tail is less than 1; the ID has a wrong form; since or
-                until is not a RFC 3339 time with a zone; match has a wrong length; context is out of range or
-                has no match. A failure of ktest-api (SSH, a command, the time) also gives a ToolError with its
-                message."""
+                until is not an RFC 3339 time with a zone; match is empty, longer than the text_arg_chars of the
+                profile, or has a NUL; context is out of range or has no match. A failure of ktest-api (SSH, a
+                command, the time) also gives a ToolError with its message."""
         q = log_query(self.profile.bounds, tail, since, until, match, context)
         found = ask(self._node(node).cri.log_lines, container, since=q.since, tail=q.source_tail, max_bytes=q.max_bytes)
         return log_answer(found, q, self.profile.bounds.log_bytes)
@@ -706,7 +718,7 @@ class ReadTools:
             items: the units.
 
         Raises:
-            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the time)
                 also gives a ToolError with its message."""
         return {"items": as_dicts(ask(self._node(node).systemd.unit_timeline))}
 
@@ -774,14 +786,18 @@ class ReadTools:
     ) -> dict[str, Any] | None:
         """The log of a container of a pod. previous=true gives the log of the container before its last
         restart. Each line starts with its time (RFC 3339, UTC).
-        tail: the last `tail` lines (with match: the last `tail` matches). Bound: the log_lines of the profile;
-        a larger value or no value gives it. since/until: RFC 3339 times with a zone, for example
-        "2026-12-20T10:00:00Z": only the lines from since to until (both included). match: only the lines that contain
-        this text (plain text, case-sensitive, at most the text_arg_chars of the profile). context: with match, also
-        this many lines before and after each match (0 to the log_context of the profile); a line "--" separates
-        the groups. Without until and match, the source sends at most the log_bytes of the profile. With until or
-        match, the tool reads at most the log_scan_bytes of the profile from since on, and filters the lines; until
-        does not stop the read. The answer has at most the log_bytes of the profile, from the start of the lines.
+        - tail: the last `tail` lines (with match: the last `tail` matches). Bound: the log_lines of the profile;
+          a larger value or no value gives it.
+        - since/until: RFC 3339 times with a zone, for example "2026-12-20T10:00:00Z". Only the lines from since
+          to until (both included).
+        - match: only the lines that contain this text (plain text, case-sensitive, at most the text_arg_chars
+          of the profile).
+        - context: with match, also this many lines before and after each match (0 to the log_context of the
+          profile). A line "--" separates the groups.
+        - Without until and match, the source sends at most the log_bytes of the profile.
+        - With until or match, the tool reads at most the log_scan_bytes of the profile from since on (without
+          since: from the start of the log), and filters the lines. until does not stop the read.
+        - The answer has at most the log_bytes of the profile, from the start of the lines.
         Filters: tail, since, until, match, context.
 
         Returns:
@@ -790,9 +806,10 @@ class ReadTools:
             if the container has no earlier run.
 
         Raises:
-            ToolError: tail is less than 1; a name has a wrong form; since or until is not a RFC 3339 time with
-                a zone; match has a wrong length; context is out of range or has no match; the API refuses the
-                call. A failure of ktest-api (the API, the time) also gives a ToolError with its message."""
+            ToolError: tail is less than 1; a name has a wrong form; since or until is not an RFC 3339 time with
+                a zone; match is empty, longer than the text_arg_chars of the profile, or has a NUL; context is
+                out of range or has no match; the API refuses the call. A failure of ktest-api (the API, the time)
+                also gives a ToolError with its message."""
         q = log_query(self.profile.bounds, tail, since, until, match, context)
         found = ask(
             self.api.k8s.log_lines,
@@ -1063,7 +1080,7 @@ class ReadTools:
         """The log of a Concourse build of a job (build_number as in the UI), without color codes. attempt 0
         is the build itself; attempt N is its Nth rerun (build.N in the Concourse UI).
         - tail: the count of lines. Bound: the log_lines of the profile; a larger value or no value gives it.
-        - start=None: the last `tail` lines. start=K: `tail` lines from line K (1 is the first line);
+        - start null: the last `tail` lines. start=K: `tail` lines from line K (1 is the first line);
           the tool stops reading there, so this is quick for a large log.
         - match: only the lines that contain this text (plain text, not a pattern, case-sensitive, at most the
           text_arg_chars of the profile). Each line then starts with its line number.
@@ -1074,14 +1091,13 @@ class ReadTools:
         Filters: tail, start, match.
 
         Returns:
-            null if the build does not exist. Else tail: the tail that the tool applied; truncated; and text:
-            the lines.
+            tail: the tail that the tool applied; truncated; and text: the lines. null if the build does not
+            exist.
 
         Raises:
-            ToolError: the server has no Concourse; tail or start is less than 1; match has a wrong length;
-                Concourse refuses the call
-                or the log stream breaks. A failure of ktest-api (Concourse, the time) also gives a
-                ToolError with its message."""
+            ToolError: the server has no Concourse; tail or start is less than 1; match is empty, longer than
+                the text_arg_chars of the profile, or has a NUL; Concourse refuses the call or the log stream
+                breaks. A failure of ktest-api (Concourse, the time) also gives a ToolError with its message."""
         if self.ci is None:
             raise ToolError("the server has no Concourse")
         check_match(match, self.profile.bounds.text_arg_chars)

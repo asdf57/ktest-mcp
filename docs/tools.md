@@ -155,7 +155,7 @@ The query has fixed settings:
   Examples: `/etc/kubernetes/manifests/kube-apiserver.yaml`, `/var/log/pods/*`.
 - The path must match an allowed path of the profile.
 - ktest-api checks the path and its real path (`realpath -e`, also under sudo).
-- The read is `sudo -n -- head -c <file_bytes + 1> -- <real path>`.
+- The read is `timeout -k 2 <max_seconds> sudo -n -- head -c <file_bytes + 1> -- <real path>`.
 - The answer has `truncated` and `text`, as for `node_file`. A missing file gives `null`.
 - The profile `privileged-read` has no file filter: the answer is the file as it is.
 

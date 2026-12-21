@@ -53,6 +53,10 @@ FILTERS: dict[str, tuple[str, ...]] = {
     "node_neighbors": ("interface",),
     "node_nftables_chains": ("family",),
     "node_link_stats": ("match",),
+    "node_images": ("name",),
+    "node_modules": ("name",),
+    "node_sandboxes": ("namespace", "state"),
+    "k8s_top_pods": ("node", "namespace", "limit"),
     "ci_builds": ("limit",),
     "k8s_list": ("namespace", "label_selector", "field_selector", "limit"),
     "k8s_events": ("namespace", "object_name", "warnings_only", "limit"),
@@ -79,12 +83,17 @@ TRUNCATED_HINTS = {
 }
 
 # The hint of a tool with tail when the answer has tail entries or lines: older data can exist.
+# The default tail is the bound, and a larger tail gives the bound: thus the hints tell until= or start=.
 OLDER_HINTS = {
-    "node_journal": "the newest {tail} entries; older data can exist: use until= or a larger tail",
-    "node_kernel_problems": "the newest {tail} entries; older data can exist: use a larger tail",
-    "k8s_logs": "the newest {tail} lines; older data can exist: use a larger tail",
-    "node_container_logs": "the newest {tail} lines; older data can exist: use a larger tail",
-    "ci_build_log": "the newest {tail} lines; older data can exist: use a larger tail or start",
+    "node_journal": "the newest {tail} entries; older data can exist: use until= (a larger tail stops at the bound)",
+    "node_kernel_problems": (
+        "the newest {tail} entries; older data can exist: use node_journal with kernel=true and until="
+    ),
+    "k8s_logs": "the newest {tail} lines; older data can exist: use until= (a larger tail stops at the bound)",
+    "node_container_logs": (
+        "the newest {tail} lines; older data can exist: use until= (a larger tail stops at the bound)"
+    ),
+    "ci_build_log": "the newest {tail} lines; older data can exist: use start=",
 }
 
 
@@ -183,7 +192,7 @@ def hint(tool: str, truncated: bool, tail: Any, count: int) -> str:
     Raises:
         Nothing."""
     if tool == "k8s_events":
-        parts = ["Narrow with namespace or object_name"]
+        parts = ["Narrow with namespace, object_name or warnings_only first; or call result_page(cursor, page)"]
     elif tool in FILTERS:
         parts = [f"Narrow with {', '.join(FILTERS[tool])} first; or call result_page(cursor, page)"]
     else:
@@ -234,7 +243,8 @@ class Pager:
 
         Raises:
             ToolError: an item, or an answer without items or text, is larger than object_bytes; the answer
-                is larger than cache_bytes. The message names the filters of the tool."""
+                is larger than cache_bytes. The message names the filters of the tool, except for an answer
+                without items or text."""
         text = encode(value)
         total = size(text)
         if total <= self.bounds.page_bytes:

@@ -26,7 +26,8 @@ A probe sends test packets. Only the probe tools (`ProbeTools`, `src/ktest_mcp/t
 
 `tests/tool_enforcement/test_no_probe.py` enforces the rule. It fails if:
 
-- a file in `tools/` other than `probe.py` uses `probe`, `dns`, `Target`, `net` or `ProbeTools`,
+- a module of `src/ktest_mcp` other than `tools/probe.py`, `profiles.py` and `server.py` uses `probe`, `dns`,
+  `Target`, `net` or `ProbeTools`,
 - an attribute `run` in `tools/probe.py` is not the `run()` of a probe (`x.probe(...).run`).
 
 ## The rule: sudo only in `privileged-read`
@@ -134,6 +135,11 @@ See [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.m
 - `node_file` gives no timeout. ktest-api uses the smaller of its default (60 s) and `max_seconds` (30 s in `read`).
 - Thus the node ends a read that blocks (a FIFO).
 
+`node_sysctls` and `node_unit` also read as the SSH user:
+
+- A sysctl that only root can read (for example the key `net.ipv4.tcp_fastopen_key`) is an error.
+- `node_unit` reads a fixed list of properties. `Environment=` is never among them.
+
 For the list of the patterns, see [The allowed file paths](profiles.md#the-allowed-file-paths).
 
 ## Each node command ends on the node
@@ -196,11 +202,6 @@ Each answer with a Kubernetes object or a file goes through one function: `filte
   private key of the fake site must not be in an answer of `read` or `diagnose`.
 - It fails if the reversed order of the filters gives other answers.
 
-`node_sysctls` and `node_unit` read as the SSH user:
-
-- A sysctl that only root can read (for example the key `net.ipv4.tcp_fastopen_key`) is an error.
-- `node_unit` reads a fixed list of properties. `Environment=` is never among them.
-
 ## One call at a time on a node
 
 - A node tool (`node_*`) runs alone on its node.
@@ -233,7 +234,10 @@ In Kubernetes objects, it removes only the values in [Removed values](#removed-v
 - the source fields of a PersistentVolume, for example `csi.volumeAttributes` and `flexVolume.options`.
 
 A secret in this data goes to the agent.
-Thus the allowed file paths are narrow, and the agent sees only what the SSH user can read.
+Thus the allowed file paths are narrow.
+
+Some fixed commands run under sudo inside ktest-api: journalctl, crictl, iptables-save, nft and ss.
+The permissions of the SSH user do not limit their data.
 
 ## Bounded answers
 
@@ -254,7 +258,10 @@ The rule of ktest-api: `truncated` is `true` when `limit` or `max_bytes` cut the
 
 Thus these answers have the field `truncated`:
 
-- `k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods`: the API has more objects than `limit`.
+- `k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods`, `k8s_workloads`: the API has more objects than `limit`.
+- `ci_builds`: the job has more builds than `limit`.
+- `k8s_top_nodes`: the API has more nodes than `bounds.list_items`.
+- `k8s_top_pods`: the API has more nodes than `bounds.list_items`, or there are more pods than `limit`.
 - `k8s_logs`, `node_container_logs`: the log is longer than `bounds.log_bytes`.
   With `until` or `match`: also the log after `since` is longer than `bounds.log_scan_bytes`.
 - `node_file`: the file is longer than `bounds.file_bytes`.

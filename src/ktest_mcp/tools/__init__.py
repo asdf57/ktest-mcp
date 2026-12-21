@@ -30,9 +30,9 @@ The rules for each tool:
 - Each Kubernetes object and each file goes through filtered() with the filters of the profile (filters/).
 
 The static checks in tests/tool_enforcement/ (test_no_run.py, test_no_probe.py, test_no_sudo.py,
-test_bounds.py, test_filters.py) scan each
-module of ktest_mcp, except a short EXEMPT list in each test with the reason for each entry. A new module is in the
-scan automatically."""
+test_bounds.py, test_filters.py) scan each module of ktest_mcp.
+- Each test has a short EXEMPT list, with the reason for each entry.
+- A new module is in the scan automatically."""
 
 import dataclasses
 from typing import TYPE_CHECKING, ClassVar, Protocol

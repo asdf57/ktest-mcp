@@ -54,7 +54,7 @@ These options are only for the tools `ci_builds` and `ci_build_log`.
 
 ### The profile
 
-- `--profile NAME`: the profile: `read` (the default) or `diagnose`. See [Profiles](profiles.md).
+- `--profile NAME`: the profile: `read` (the default), `diagnose` or `privileged-read`. See [Profiles](profiles.md).
 
 ### HTTP
 
@@ -112,10 +112,13 @@ Thus a long value cannot push the other arguments out of the line.
 
 ### The start line
 
-At start, the server writes the profile and the count of its tools to stderr. For example:
+At start, the server writes the profile, the count of its tools and the names of its filters to stderr.
+For example:
 
-- `profile read: 48 tools (47 read, 1 page)` (without a Concourse),
-- `profile diagnose: 53 tools (49 read, 3 probe, 1 page)`.
+- `profile read: 48 tools (47 read, 1 page); filters: k8s.managed_fields, k8s.secrets, files.secrets`
+  (without a Concourse),
+- `profile diagnose: 53 tools (49 read, 3 probe, 1 page); filters: k8s.managed_fields, k8s.secrets, files.secrets`,
+- `profile privileged-read: 51 tools (49 read, 1 privileged_read, 1 page); filters: k8s.managed_fields`.
 
 ## Run the server in a container
 
@@ -190,7 +193,7 @@ ktest-mcp --inventory /etc/ktest-mcp/inventory.yaml --ssh-key /etc/ktest-mcp/ssh
   --token-file /run/secrets/ktest-mcp-token --profile "${PROFILE:-read}"
 ```
 
-- `PROFILE` selects the profile: `read` (the default) or `diagnose`.
+- `PROFILE` selects the profile: `read` (the default), `diagnose` or `privileged-read`.
 - To use other options, give the full command after the image name.
 - If the clients use a name for the server, add `--allowed-host <name>`.
 

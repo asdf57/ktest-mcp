@@ -135,7 +135,8 @@ class NewestFirstTest(unittest.TestCase):
         self.assertEqual(json.loads(reply.text), pages[-1])
         self.assertEqual(pages[-1]["items"][-1], items[-1])
         self.assertLessEqual(len(pages[0]["items"]), len(pages[-1]["items"]))  # the first page is the partial one
-        self.assertIn("the newest 50 entries; older data can exist: use until= or a larger tail", reply.text)
+        older = "the newest 50 entries; older data can exist: use until= (a larger tail stops at the bound)"
+        self.assertIn(older, reply.text)
 
     def test_the_other_tools_start_on_page_one(self) -> None:
         reply = pager().reply("node_units", {"items": [{"id": f"u{i}"} for i in range(50)]})
@@ -151,7 +152,8 @@ class HintTest(unittest.TestCase):
         self.assertTrue(self.hint("k8s_pods", {"items": many}).startswith("Narrow with namespace, label_selector"))
         self.assertIn("result_page(cursor, page)", self.hint("k8s_pods", {"items": many}))
         events = self.hint("k8s_events", {"truncated": False, "items": many})
-        self.assertEqual(events, "Narrow with namespace or object_name")
+        wanted = "Narrow with namespace, object_name or warnings_only first; or call result_page(cursor, page)"
+        self.assertEqual(events, wanted)
         cut = self.hint("k8s_list", {"truncated": True, "items": many})
         self.assertIn("truncated: the source has more; narrow the filters", cut)
         text = "x\n" * 300

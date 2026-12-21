@@ -7,7 +7,8 @@ A profile holds each setting that decides what an agent may touch, and how much.
 
 To add a profile:
 1. Add an entry to PROFILES: the name and a Profile.
-2. Give each field of Profile, Limits and Bounds. They have no defaults.
+2. Give each field of Profile, Limits and Bounds. Profile and Bounds have no defaults. A missing field of
+   Limits is no limit.
 3. Select the toolsets (tools/) in tools=.
 4. Keep read_only=True in Limits, unless a toolset of the profile must write.
 5. Set filters: the filters of each answer, in order (filters/).
@@ -29,8 +30,9 @@ The profiles:
 - diagnose: the read tools and the probe tools (ProbeTools). A probe sends test packets between two
   pods, or one DNS query from a pod. It changes no state.
 - privileged-read: the read tools and node_file_sudo (PrivilegedReadTools). node_file_sudo reads a file as
-  root. The profile allows more paths (the kubeadm configs and keys, /var/log/pods). It removes only
-  metadata.managedFields: the secret values and the key material stay.
+  root. The profile allows more paths (the kubeadm configs and keys). Its filters remove only
+  metadata.managedFields: the secret values and the key material stay. node_sandboxes still removes the
+  last-applied annotation.
 
 Each entry of PROFILES gives each field of Profile, of Limits and of Bounds. Profile and Bounds have no defaults.
 """
@@ -150,14 +152,14 @@ ALLOWED_CERTIFICATE_PATHS = (
 # node_file_sudo of the profile privileged-read reads these paths as root, in addition to ALLOWED_FILE_PATHS.
 # They hold key material: the profile does not remove it. "*" also matches "/": /etc/kubernetes/pki/* allows
 # /etc/kubernetes/pki/etcd/ca.key. No pattern matches /var/lib/kubelet/pods/* (mounted volumes, the content of
-# Secrets), /etc/shadow or /etc/sudoers.
+# Secrets), /etc/shadow or /etc/sudoers. /var/log/* of ALLOWED_FILE_PATHS also matches the container logs
+# (/var/log/pods/*, root only): node_file_sudo reads them as root.
 PRIVILEGED_FILE_PATHS = (
     *ALLOWED_FILE_PATHS,
     "/etc/kubernetes/manifests/*.yaml",  # the static pods of kubeadm
     "/etc/kubernetes/*.conf",  # the kubeconfigs of kubeadm (admin.conf, kubelet.conf, ...)
     "/etc/kubernetes/pki/*",  # the certificates and keys of kubeadm
     "/var/lib/kubelet/pki/*",  # the certificates and keys of the kubelet
-    "/var/log/pods/*",  # the container logs: the directory is root only
 )
 
 PROFILES: dict[str, Profile] = {

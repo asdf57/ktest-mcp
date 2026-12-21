@@ -46,8 +46,8 @@ A test calls each tool through the server and checks this contract.
 | `k8s_kubelet_config` | the configuration, or `null` if the node is not in the API |
 | `k8s_health` | `{ready, live, items: [{endpoint, name, ok, reason}]}` |
 | `ci_builds` | `{truncated, items: [{id, name, status, start_time, end_time, team, pipeline, job}]}`, newest first, or `null` if the job does not exist |
-| `node_file` | `{truncated, text}`, or `null` if the file does not exist |
-| `node_container_logs`, `k8s_logs` | `{tail, truncated, text}`, or `null` if the container or the pod does not exist |
+| `node_file`, `node_file_sudo` | `{truncated, text}`, or `null` if the file does not exist |
+| `node_container_logs`, `k8s_logs` | `{tail, truncated, text}`, or `null` if the container or the pod does not exist, or (`previous=true`) if the container has no earlier run |
 | `ci_build_log` | `{tail, truncated, text}`, or `null` if the build does not exist |
 | `k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods` | `{truncated, items}` |
 | `k8s_workloads` | `{truncated, items: [{kind, namespace, name, desired, ready, updated, available, rolled_out, node_selector}]}` |
@@ -91,8 +91,9 @@ The server cuts only `items` or `text`:
 - A text page ends at a line end. A line that is longer than a page is cut at a character.
 - An item of more than `object_bytes` is an error.
 - An answer without `items` or `text` (for example `k8s_get`) of more than `object_bytes` is an error.
-- The error of these two names the filters of the tool.
-  For `k8s_get`, the error is "the object is larger than the bound".
+- The error for an item names the filters of the tool.
+- The error for an answer without `items` or `text` does not name them.
+  For `k8s_get`, the error is "the object is larger than the bound object_bytes".
 - An answer of more than `cache_bytes` is an error. The error names the filters of the tool.
 
 ## The newest data first
@@ -118,14 +119,18 @@ The other tools start on page 1.
 The hint has one or more parts:
 
 - Most tools: "Narrow with <the filters of the tool> first; or call result_page(cursor, page)".
-- `k8s_events`: "Narrow with namespace or object_name".
+- A tool without filters: "Call result_page(cursor, page) for another page".
+- `k8s_events`: "Narrow with namespace, object_name or warnings_only first; or call result_page(cursor, page)".
 - `truncated` (from `limit` or `max_bytes`): "truncated: the source has more; narrow the filters".
 - `k8s_logs`, `node_container_logs` with `truncated`: "the newest lines are missing: give a smaller tail; with
   until or match, the scan stopped before the end of the log: give a later since".
   The answer does not tell which bound cut it, so the hint tells both.
 - `ci_build_log` with `truncated`: "the log is longer than the bound; these lines are not the end of the build".
-- A tool with `tail`, when the answer has `tail` entries or lines:
-  "the newest N entries; older data can exist: use until= or a larger tail" (`until=` only for `node_journal`).
+- A tool with `tail`, when the answer has `tail` entries or lines: "the newest N entries; older data can exist".
+  - `node_journal`, `k8s_logs`, `node_container_logs`: "use until= (a larger tail stops at the bound)".
+  - `node_kernel_problems`: "use node_journal with kernel=true and until=".
+  - `ci_build_log`: "use start=".
+  - The default `tail` is the bound. Thus a larger `tail` gives no more data.
 
 The docstring of each tool with filters names them in a line "Filters: ...".
 

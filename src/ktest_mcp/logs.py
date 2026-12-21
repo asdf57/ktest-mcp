@@ -50,7 +50,7 @@ def rfc3339(text: str, name: str) -> datetime.datetime:
     try:
         found = datetime.datetime.fromisoformat(text)
     except ValueError as e:
-        raise ToolError(f"{name} {text[:40]!r} is not a RFC 3339 time such as 2026-12-20T10:00:00Z") from e
+        raise ToolError(f"{name} {text[:40]!r} is not an RFC 3339 time such as 2026-12-20T10:00:00Z") from e
     if found.tzinfo is None:
         raise ToolError(f"{name} {text[:40]!r} has no zone: add Z (UTC) or an offset such as +01:00")
     return found
@@ -70,8 +70,8 @@ def log_query(
         The LogQuery.
 
     Raises:
-        ToolError: tail is less than 1; since or until is not a RFC 3339 time with a zone; match has a wrong
-            length; context is given without match, or is not 0 to bounds.log_context."""
+        ToolError: tail is less than 1; since or until is not an RFC 3339 time with a zone; match is empty, longer
+            than text_arg_chars, or has a NUL; context is given without match, or is not 0 to bounds.log_context."""
     size = bound(tail, bounds.log_lines, "tail")
     check_match(match, bounds.text_arg_chars)
     if context is not None and match is None:

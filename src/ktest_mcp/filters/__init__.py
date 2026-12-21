@@ -4,7 +4,7 @@ A filter removes data from an answer before the agent gets it:
 - k8s.py: the filters of a Kubernetes object (kind "k8s_object").
 - files.py: the filters of the content of a file (kind "file").
 
-The field filters of a profile holds the filters of each answer, in order (profiles.py).
+The field `filters` of a profile holds the filters of each answer, in order (profiles.py).
 A tool gives each Kubernetes object and each file to filtered(), with the filters of its profile.
 tests/tool_enforcement/test_filters.py fails if a tool gives such an answer without filtered().
 

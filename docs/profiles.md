@@ -96,12 +96,12 @@ Its `limits.allowed_file_paths` has [the allowed file paths](#the-allowed-file-p
 /etc/kubernetes/*.conf
 /etc/kubernetes/pki/*
 /var/lib/kubelet/pki/*
-/var/log/pods/*
 ```
 
 - `*` also matches `/`. Thus `/etc/kubernetes/pki/*` allows `/etc/kubernetes/pki/etcd/ca.key`.
-- `/var/log/*` of the read list also matches `/var/log/pods/*`.
-  In `read`, the SSH user cannot read `/var/log/pods` (mode 750, root).
+- `/var/log/*` of the read list also matches the container logs (`/var/log/pods/*`).
+  In each profile, the SSH user cannot read `/var/log/pods` (mode 750, root).
+  `node_file_sudo` reads them as root.
 - `node_file` of this profile also reads these paths, as the SSH user.
 
 No profile allows these paths:
@@ -271,28 +271,30 @@ The tools give the bound to ktest-api as a size parameter, so less data comes fr
 
 ### The bound of each tool
 
+The column Filters is the line "Filters:" of the tool description. The hints of the pages use it.
+
 | Tool | Size argument | Bound (`Bounds`) | Filters |
 |------|---------------|------------------|---------|
-| `node_journal` | `tail` | `journal_entries` | `units`, `match`, `boot`, `since`, `until`, `priority`, `kernel` |
-| `node_kernel_problems` | `tail` | `journal_entries` | `boot` |
-| `node_file` | - | `file_bytes` | `path` |
+| `node_journal` | `tail` | `journal_entries` | `units`, `match`, `boot`, `since`, `until`, `priority`, `kernel`, `tail` |
+| `node_kernel_problems` | `tail` | `journal_entries` | `boot`, `tail` |
+| `node_file` | - | `file_bytes` | - |
 | `node_resources` | - | `file_bytes` (each file) | - |
-| `node_container_logs` | `tail` | `log_lines`, `log_bytes`; `log_scan_bytes` and `log_context` for a search | `container`, `since`, `until`, `match`, `context` |
+| `node_container_logs` | `tail` | `log_lines`, `log_bytes`; `log_scan_bytes` and `log_context` for a search | `tail`, `since`, `until`, `match`, `context` |
 | `node_containers` | - | - | `state`, `pod`, `name` |
 | `node_sandboxes` | - | - | `namespace`, `state` |
 | `node_images` | - | - | `name` |
 | `node_modules` | - | - | `name` |
-| `node_sysctls` | - | `sysctl_names` (the count of names) | `names` |
-| `k8s_list` | `limit` | `list_items` | `kind`, `namespace`, `all_namespaces`, `label_selector`, `field_selector` |
-| `k8s_events` | `limit` | `list_items` | `namespace`, `object_name`, `warnings_only` |
-| `k8s_nodes` | `limit` | `list_items` | - |
-| `k8s_pods` | `limit` | `list_items` | `namespace`, `label_selector`, `node` |
-| `k8s_workloads` | `limit` | `list_items` | `kind`, `namespace` |
+| `node_sysctls` | - | `sysctl_names` (the count of names) | - |
+| `k8s_list` | `limit` | `list_items` | `namespace`, `label_selector`, `field_selector`, `limit` |
+| `k8s_events` | `limit` | `list_items` | `namespace`, `object_name`, `warnings_only`, `limit` |
+| `k8s_nodes` | `limit` | `list_items` | `limit` |
+| `k8s_pods` | `limit` | `list_items` | `namespace`, `label_selector`, `node`, `limit` |
+| `k8s_workloads` | `limit` | `list_items` | `kind`, `namespace`, `limit` |
 | `k8s_top_nodes` | - | `list_items` (the nodes) | - |
-| `k8s_top_pods` | `limit` (after the sort) | `list_items` (the nodes, and the pods) | `node`, `namespace` |
-| `k8s_logs` | `tail` | `log_lines`, `log_bytes`; `log_scan_bytes` and `log_context` for a search | `container`, `previous`, `since`, `until`, `match`, `context` |
-| `ci_build_log` | `tail` | `log_lines`, and `ci_log_bytes` for the bytes that it reads | `attempt`, `start`, `match` |
-| `ci_builds` | `limit` | `list_items` | - |
+| `k8s_top_pods` | `limit` (after the sort) | `list_items` (the nodes, and the pods) | `node`, `namespace`, `limit` |
+| `k8s_logs` | `tail` | `log_lines`, `log_bytes`; `log_scan_bytes` and `log_context` for a search | `tail`, `since`, `until`, `match`, `context` |
+| `ci_build_log` | `tail` | `log_lines`, and `ci_log_bytes` for the bytes that it reads | `tail`, `start`, `match` |
+| `ci_builds` | `limit` | `list_items` | `limit` |
 | `node_link_stats` | - | - | `match` |
 | `node_nftables_chains` | - | - | `family` |
 
@@ -316,7 +318,7 @@ The other tools give small answers. They have no size argument.
 - `name` of `node_processes`, `node_images` and `node_modules`.
 
 A longer value is an error.
-A free-text argument with a NUL character is also an error.
+A free-text argument with a NUL character is also an error, except for `name` of `node_processes`.
 
 `units` of `node_journal` takes exact unit names. A glob (`*`, `?`, `[`) is an error.
 
@@ -336,13 +338,14 @@ Each line of the answer starts with its time (RFC 3339, UTC, to the microsecond)
 
 ### Without a scan
 
-Without `until` and `match`, the source gets `tail`, `since` and `log_bytes`, as before.
+Without `until` and `match`, the source gets `tail`, `since` and `log_bytes`.
 
 ### With a scan
 
 With `until` or `match`, the tool scans:
 
 - The source sends at most `log_scan_bytes` from `since` on. It gets no `tail`.
+- Without `since`, the scan starts at the start of the log. Thus a large log can hide its newest matches.
 - The tool filters `since` and `until`. `until` is a filter: it never stops the read.
 - The tool keeps the newest `tail` lines (with `match`: the newest `tail` matches).
 - The tool cuts the text to `log_bytes` and keeps its start, as `ci_build_log` does.

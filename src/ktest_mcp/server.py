@@ -16,12 +16,12 @@ HTTP:
 Profile:
 - The server offers the tools of one profile (profiles.py).
 - The Limits of the profile go to the Platform of ktest-api. ktest-api enforces them.
-- In the profiles "read" (the default) and "diagnose", Limits.read_only refuses each write action of ktest-api.
+- In each profile, Limits.read_only refuses each write action of ktest-api. The default profile is "read".
 - The profile "diagnose" also has the probes between two pods and the DNS query from a pod (ProbeTools).
 - The profile "privileged-read" also has node_file_sudo (PrivilegedReadTools): it reads a file as root. It allows
   more paths, and its answers keep the secret values (profiles.py, filters/).
 
-The server is the limit. Give the agent only these tools: no shell, no file tools, no web.
+Give the agent only the tools of this server: no shell, no file tools, no web.
 
 Each call of a tool writes one line to stderr: the tool, the arguments, the profile, the outcome and
 the size of the answer.
@@ -84,7 +84,8 @@ Answers:
 - An answer is null ("not there"), a small object, or an object with items (a list) or text (a str).
 - A large answer comes in pages. A page has count, page, pages, cursor, truncated, hint and fetched_at,
   and one slice of items or text. Read hint first: narrow the filters, or call result_page(cursor, page).
-- The logs, the journal, the kernel problems and the events start on the last page: the newest data.
+- The logs, the build log, the journal, the kernel problems and the events start on the last page: the newest
+  data.
 - truncated: true tells that the source has more data than the answer. The hint tells what to do.
 - A cursor lives in this server process until newer answers push it out. Then call the tool again."""
 
@@ -333,6 +334,7 @@ def main() -> None:
         NotFound: the kubeconfig or the inventory does not exist.
         KubeError: the kubeconfig is not valid.
         AnsibleError: the inventory is not valid.
+        Refused: the Limits of the profile do not have the kind Node.
         Unreachable: the cluster does not answer.
         WaitTimeout: the cluster does not answer in time."""
     parser = argparse.ArgumentParser(prog="ktest-mcp", description=__doc__.split("\n\n", maxsplit=1)[0])

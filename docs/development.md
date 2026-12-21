@@ -25,7 +25,7 @@ Each module in `tools/` holds one toolset and nothing else. Put a shared helper 
 
 - a toolset breaks the contract,
 - a module in `tools/` holds more than its toolset,
-- no profile has a toolset.
+- a toolset is in no profile.
 
 `tests/tool_enforcement/test_filters.py` fails if a tool gives a Kubernetes object or a file without `filtered()`.
 See [The filter pipeline](hardening.md#the-filter-pipeline).
@@ -33,7 +33,8 @@ See [The filter pipeline](hardening.md#the-filter-pipeline).
 ## Add a profile
 
 1. Add an entry to `PROFILES` in `profiles.py`: the name and a `Profile`.
-2. Give each field of `Profile`, `Limits` and `Bounds`. They have no defaults.
+2. Give each field of `Profile`, `Limits` and `Bounds`.
+   `Profile` and `Bounds` have no defaults. A missing field of `Limits` is no limit.
 3. Select the toolsets in `tools=`.
 4. Keep `read_only=True` in `Limits`, unless a toolset of the profile must write.
 5. Set `filters`: the filters of each answer, in order. See [The filters](profiles.md#the-filters).
@@ -69,7 +70,7 @@ The layout of `src/ktest_mcp/`:
 - `filters/`: the filters of the answers and the pipeline `filtered()`.
   - `k8s.py`: the filters of a Kubernetes object.
   - `files.py`: the filters of the content of a file.
-- `limits.py`: the limits that ktest-mcp enforces itself: the rate limit, and the lock of each node of a probe.
+- `limits.py`: the limits that ktest-mcp enforces itself: the rate limit, and the lock of each node (node tools and probes).
 - `http.py`: the HTTP mode: the address, the token, and the Host and Origin checks.
 
 ## Make targets
