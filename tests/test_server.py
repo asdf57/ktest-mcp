@@ -18,6 +18,7 @@ from ktest_api import (
     Error,
     Event,
     FileContent,
+    InvalidValue,
     Items,
     Journal,
     JSONError,
@@ -570,8 +571,10 @@ class ReadOnlyWiredTest(SiteTestCase):
     def test_refused_files_send_nothing(self) -> None:
         with open_platform(self.options(), READ) as api:
             read = ReadTools(ToolContext(api, READ, None))
+            with self.assertRaises(ToolError) as caught:
+                read.node_file("w1", "etc/hostname")
+            self.assertIsInstance(caught.exception.__cause__, InvalidValue)  # a relative path is a wrong value
             for path in (
-                "etc/hostname",
                 "/etc/../root/.ssh/id_ed25519",
                 "/etc//hostname",
                 "/etc/./hostname",

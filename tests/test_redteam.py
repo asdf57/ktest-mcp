@@ -86,9 +86,6 @@ WRITES = {
 
 # The fixed files that ktest-api reads with grep (node_conntrack, node_facts). Each other file must be allowed.
 FIXED_FILES = {
-    "/proc/sys/net/netfilter/nf_conntrack_count",
-    "/proc/sys/net/netfilter/nf_conntrack_max",
-    "/proc/net/stat/nf_conntrack",
     "/etc/os-release",
     "/proc/meminfo",
     "/proc/stat",

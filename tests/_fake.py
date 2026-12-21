@@ -282,6 +282,8 @@ elif words == ["timedatectl", "show"]:
 elif words == ["timeout", "-k", "1", "5", "timedatectl", "timesync-status"]:
     print("Failed to query server: The name org.freedesktop.timesync1 was not provided", file=sys.stderr)
     sys.exit(1)
+elif words == ["crictl", "ps", "-a", "-o", "json"]:
+    print(json.dumps({"containers": []}))  # crictl prints the empty list, never an empty output
 elif words == ["crictl", "pods", "-o", "json"]:
     print(json.dumps({"items": [SANDBOX]}))
 elif words == ["crictl", "inspectp", "-o", "json", "sb1"]:

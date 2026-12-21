@@ -109,6 +109,7 @@ ALLOWED_FILE_PATHS = (
     "/proc/loadavg",
     "/proc/cpuinfo",
     "/proc/pressure/*",  # node_resources
+    "/proc/net/stat/nf_conntrack",  # node_conntrack: the conntrack counters of each CPU
     # The sysctls: node_file and node_sysctls. Two files are not allowed:
     # - net/ipv4/tcp_fastopen_key holds a key. An SSH user root can read it.
     # - fs/binfmt_misc is an automount: a read mounts it. In /proc/sys/fs, only binfmt_misc starts with "b".

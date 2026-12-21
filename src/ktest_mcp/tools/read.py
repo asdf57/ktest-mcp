@@ -309,7 +309,7 @@ class ReadTools:
         for path in self.profile.limits.allowed_certificate_paths or ():
             if any(c in path for c in "*?["):
                 continue  # a pattern: it allows the real path of a symlink
-            cert = ask(n.certificate, path)
+            cert = ask(n.certificate, path, sudo=True)  # the kubelet keys are root only
             if cert is not None:
                 found.append(dict(plain(cert), days_left=int((cert.not_after - now) / 86400)))
         return {"items": found}
