@@ -65,9 +65,13 @@ uv tool install git+ssh://git@github.com/asdf57/ktest-mcp.git
 ## Start the server
 
 ```sh
-ktest-mcp --inventory hosts.yaml --kubeconfig kubeconfig
+ktest-mcp --inventory hosts.yaml --ssh-key ssh_key --kubeconfig kubeconfig
 ```
 
+- `--inventory`: the Ansible inventory of the site.
+- `--ssh-key`: the private key of the SSH user. Without it, the server uses `$KTEST_SSH_KEY`.
+- `--kubeconfig`: the kubeconfig of the cluster.
+- `--known-hosts FILE`: check the SSH host keys against this file. Without it, the server does not check them.
 - The server uses stdio by default.
 - The client of the agent starts the server and talks to it through a pipe.
 - `--profile NAME` selects the profile.
@@ -89,7 +93,8 @@ If the client does not find `ktest-mcp`, give its full path (for example `~/.loc
 ### Claude Code
 
 ```sh
-claude mcp add ktest -- ktest-mcp --inventory /path/to/hosts.yaml --kubeconfig /path/to/kubeconfig
+claude mcp add ktest -- ktest-mcp --inventory /path/to/hosts.yaml --ssh-key /path/to/ssh_key \
+  --kubeconfig /path/to/kubeconfig
 ```
 
 ### opencode
@@ -102,7 +107,12 @@ In `opencode.json`:
   "mcp": {
     "ktest": {
       "type": "local",
-      "command": ["ktest-mcp", "--inventory", "/path/to/hosts.yaml", "--kubeconfig", "/path/to/kubeconfig"]
+      "command": [
+        "ktest-mcp",
+        "--inventory", "/path/to/hosts.yaml",
+        "--ssh-key", "/path/to/ssh_key",
+        "--kubeconfig", "/path/to/kubeconfig"
+      ]
     }
   }
 }
@@ -115,7 +125,11 @@ In `~/.codex/config.toml`:
 ```toml
 [mcp_servers.ktest]
 command = "ktest-mcp"
-args = ["--inventory", "/path/to/hosts.yaml", "--kubeconfig", "/path/to/kubeconfig"]
+args = [
+  "--inventory", "/path/to/hosts.yaml",
+  "--ssh-key", "/path/to/ssh_key",
+  "--kubeconfig", "/path/to/kubeconfig",
+]
 ```
 
 ### Cursor and Claude Desktop
@@ -127,7 +141,11 @@ In the MCP settings file (Cursor: `~/.cursor/mcp.json`; Claude Desktop: `claude_
   "mcpServers": {
     "ktest": {
       "command": "ktest-mcp",
-      "args": ["--inventory", "/path/to/hosts.yaml", "--kubeconfig", "/path/to/kubeconfig"]
+      "args": [
+        "--inventory", "/path/to/hosts.yaml",
+        "--ssh-key", "/path/to/ssh_key",
+        "--kubeconfig", "/path/to/kubeconfig"
+      ]
     }
   }
 }
@@ -138,7 +156,8 @@ In the MCP settings file (Cursor: `~/.cursor/mcp.json`; Claude Desktop: `claude_
 To start the server from a checkout of ktest-mcp without an install, use this command in place of `ktest-mcp`:
 
 ```sh
-uv run --directory /path/to/ktest-mcp ktest-mcp --inventory /path/to/hosts.yaml --kubeconfig /path/to/kubeconfig
+uv run --directory /path/to/ktest-mcp ktest-mcp --inventory /path/to/hosts.yaml \
+  --ssh-key /path/to/ssh_key --kubeconfig /path/to/kubeconfig
 ```
 
 ### Over HTTP

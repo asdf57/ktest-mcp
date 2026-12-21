@@ -6,7 +6,7 @@ It also tells how to run the server in a container.
 ## Start the server
 
 ```sh
-ktest-mcp --inventory hosts.yaml --kubeconfig kubeconfig
+ktest-mcp --inventory hosts.yaml --ssh-key ssh_key --kubeconfig kubeconfig
 ```
 
 - The server uses stdio by default.
