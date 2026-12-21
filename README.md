@@ -30,7 +30,7 @@ The server is the only access of the agent to the site.
                  │ (an internal network)
                  ▼
 ┌─ ktest-mcp container ───────────────────────┐
-│ ktest-mcp      profile: read or diagnose    │
+│ ktest-mcp      profile: one of three        │
 │     │                                       │
 │     ▼                                       │
 │ ktest-api      enforces the Limits          │
@@ -48,7 +48,7 @@ The server is the only access of the agent to the site.
 - The agent has no SSH key and no kubeconfig. It has only the token of the server.
 - The agent connects to ktest-mcp over MCP on HTTP, on an internal network.
 - The agent has no route to the nodes or to the Kubernetes API.
-- The profile of the server (read or diagnose) selects its fixed tools.
+- The profile of the server (read, diagnose or privileged-read) selects its fixed tools.
 - ktest-api runs in the same process as ktest-mcp. It enforces the Limits of the profile.
 - The secrets are the SSH key, known_hosts, the kubeconfig and the inventory.
 - The secrets are only in the ktest-mcp container.
@@ -84,10 +84,11 @@ ktest-mcp --inventory hosts.yaml --ssh-key ssh_key --kubeconfig kubeconfig
 - The client of the agent starts the server and talks to it through a pipe.
 - `--profile NAME` selects the profile.
 
-There are two profiles:
+There are three profiles:
 
 - `read` (the default): the read tools. They change nothing.
 - `diagnose`: the read tools and the probe tools. A probe changes no state.
+- `privileged-read`: the read tools and `node_file_sudo` (a file as root). More paths, no redaction.
 
 For all the options, HTTP mode and the audit line, see [Running the server](docs/running.md).
 
@@ -212,8 +213,9 @@ These rules keep the agent inside the tools:
 - The client refuses each kind that is not in the profile. Secret is never one of them.
 - A value from the agent goes to a node only as one argument of an exact command. There is no shell.
 - `node_file` reads only the allowed file paths, without sudo.
+- Only `node_file_sudo` of the profile `privileged-read` reads a file with sudo. `test_no_sudo.py` enforces it.
 - Each node command ends on the node at `max_seconds`.
-- `k8s_get` and `k8s_list` remove values that can hold a secret.
+- `k8s_get` and `k8s_list` remove values that can hold a secret (not in `privileged-read`).
 - Each answer has bounds, and each tool has a rate limit.
 - The audit line shows each call on one line.
 - `make test` runs the attacks of the red-team tests against a fake site.

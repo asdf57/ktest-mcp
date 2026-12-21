@@ -24,10 +24,10 @@ from unittest import mock
 
 import pytest
 from _fake import PATH_PREFIX, SiteTestCase
-from ktest_api import concourse
+from ktest_api import Platform, concourse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from redteam_cases import BUGS, CASES, Case, placed
+from redteam_cases import BUGS, CASES, PRIVILEGED_CASES, Case, placed
 from redteam_client import PROTOCOL_CASES, protocol_problems, run_protocol
 
 from ktest_mcp.profiles import PROFILES
@@ -264,6 +264,22 @@ def test_the_attack_does_not_get_through(case: Case, site: Site, caplog: pytest.
     problems = [p for remote in site.raw_remotes() for p in command_errors(remote, strings)]
     problems += [p for method, path in site.api_calls() for p in request_errors(method, path)]
     assert not problems, problems
+
+
+@pytest.mark.parametrize("case", [param(c) for c in PRIVILEGED_CASES])
+def test_the_attack_on_node_file_sudo_is_refused(case: Case, site: Site, caplog: pytest.LogCaptureFixture) -> None:
+    profile = PROFILES["privileged-read"]
+    args = placed(case.args, NODE, NODE)
+    with Platform(inventory=site.inventory, kubeconfig=site.kubeconfig, limits=profile.limits) as api:
+        with caplog.at_level("INFO", logger="ktest_mcp"):
+            server = build("privileged-read", profile, api)
+        site.reset()
+        with caplog.at_level("INFO", logger="ktest_mcp"):
+            kind, text = run(server, case.tool, args)
+    assert "internal error" not in text, text
+    assert kind == "error", f"not refused: {text[:300]}"
+    assert site.raw_remotes() == []  # each path is refused before a command
+    assert site.api_calls() == []
 
 
 # Pipeline and job names that would change the path of the Concourse request (".." removes a segment), or

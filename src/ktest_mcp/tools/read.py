@@ -22,7 +22,7 @@ from ktest_api import (
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ..logs import ANSI, log_answer, log_query
-from ..redact import ReadKind, api_version, redact
+from ..redact import ReadKind, api_object, api_version, file_answer
 from ..rows import (
     api_row,
     apt_row,
@@ -48,6 +48,7 @@ from ..utils import (
     check_match,
     exact_units,
     file_text,
+    get_node,
     literal,
     parse_loadavg,
     parse_meminfo,
@@ -75,10 +76,7 @@ class ReadTools:
 
     def _node(self, name: str) -> Node:
         """Returns the node with this name or address. Raises ToolError if the site has no such node."""
-        node = ask(self.api.node, name)
-        if node is None:
-            raise ToolError(f"no node {name!r}; nodes: {[n.name for n in self.api.nodes]}")
-        return node
+        return get_node(self.api, name)
 
     def nodes(self) -> dict[str, Any]:
         """The nodes of the site: the name to give the other tools, the address, the inventory groups,
@@ -148,6 +146,8 @@ class ReadTools:
         - The tool reads as the SSH user, without sudo.
         - The answer has at most the file_bytes of the profile (Bounds). truncated tells if the file is longer.
         - A read that does not end in the max_seconds of the profile (a FIFO) fails.
+        - If the profile redacts (read, diagnose), the tool removes the key material: the client-key-data and
+          the token of each user of a kubeconfig (/etc/kubernetes/*.conf), and the content of a .key file.
 
         Returns:
             null if the file does not exist. Else truncated and text: the content.
@@ -159,7 +159,7 @@ class ReadTools:
         found = ask(self._node(node).file, path, max_bytes=self.profile.bounds.file_bytes)
         if found is None:
             return None
-        return {"truncated": found.truncated, "text": found.text}
+        return file_answer(found, self.profile.redact)
 
     def node_processes(self, node: str, name: str = "") -> dict[str, Any]:
         """The processes on a node whose command name contains name (literal; empty: all). Each has
@@ -706,9 +706,10 @@ class ReadTools:
         return {"items": as_dicts(ask(self._node(node).systemd.unit_timeline))}
 
     def k8s_get(self, kind: ReadKind, name: str, namespace: str | None = None) -> dict[str, Any] | None:
-        """One Kubernetes object of a kind in the list (no Secret). The tool removes the values that can hold
-        a secret: env values, probe httpHeaders values, the data of a ConfigMap and the parameters of a
-        StorageClass (the keys stay), and the last-applied annotation. It also removes metadata.managedFields.
+        """One Kubernetes object of a kind in the list (no Secret). The tool removes metadata.managedFields.
+        If the profile redacts (read, diagnose), the tool also removes the values that can hold a secret: env
+        values, probe httpHeaders values, the data of a ConfigMap and the parameters of a StorageClass (the keys
+        stay), and the last-applied annotation.
 
         Returns:
             The object, or null if it does not exist.
@@ -718,7 +719,7 @@ class ReadTools:
                 kind or refuses the call. A failure of ktest-api (the API, the time) also gives a
                 ToolError with its message."""
         found = ask(self.api.k8s.get, api_version(kind), kind, name, namespace)
-        return redact(found) if found is not None else None
+        return api_object(found, self.profile.redact) if found is not None else None
 
     def k8s_list(
         self,
@@ -752,7 +753,7 @@ class ReadTools:
             field_selector=field_selector,
             limit=bound(limit, self.profile.bounds.list_items, "limit"),
         )
-        return {"truncated": found.truncated, "items": [redact(i) for i in found]}
+        return {"truncated": found.truncated, "items": [api_object(i, self.profile.redact) for i in found]}
 
     def k8s_logs(
         self,
@@ -830,7 +831,7 @@ class ReadTools:
             limit=bound(limit, self.profile.bounds.list_items, "limit"),
             raw=include_raw,
         )
-        return {"truncated": events.truncated, "items": [event_row(e) for e in events]}
+        return {"truncated": events.truncated, "items": [event_row(e, self.profile.redact) for e in events]}
 
     def k8s_nodes(self, limit: int | None = None, include_raw: bool = False) -> dict[str, Any]:
         """The nodes as the API sees them: the conditions (Ready, MemoryPressure, DiskPressure, ...),
@@ -848,7 +849,7 @@ class ReadTools:
                 API, the time) also gives a ToolError with its message."""
         size = bound(limit, self.profile.bounds.list_items, "limit")
         nodes = ask(self.api.k8s.nodes, limit=size, raw=include_raw)
-        return {"truncated": nodes.truncated, "items": [node_row(n) for n in nodes]}
+        return {"truncated": nodes.truncated, "items": [node_row(n, self.profile.redact) for n in nodes]}
 
     def k8s_pods(
         self,
@@ -884,7 +885,7 @@ class ReadTools:
             limit=size,
             raw=include_raw,
         )
-        return {"truncated": pods.truncated, "items": [api_row(plain(p), p.raw) for p in pods]}
+        return {"truncated": pods.truncated, "items": [api_row(plain(p), p.raw, self.profile.redact) for p in pods]}
 
     def k8s_workloads(
         self,

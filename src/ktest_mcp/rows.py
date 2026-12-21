@@ -21,7 +21,7 @@ from ktest_api import (
 )
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .redact import LAST_APPLIED, redact
+from .redact import LAST_APPLIED, api_object
 from .utils import as_dicts, ask, percent, plain, quantity
 
 
@@ -109,23 +109,24 @@ def top_node_row(api: Platform, n: K8sNode) -> dict[str, Any]:
     return dict(row, error=error) if error else row
 
 
-def api_row(row: dict[str, Any], raw: dict[str, Any] | None) -> dict[str, Any]:
-    """Add the API object of a row as raw, with the values removed as in k8s_get.
+def api_row(row: dict[str, Any], raw: dict[str, Any] | None, redact: bool) -> dict[str, Any]:
+    """Add the API object of a row as raw: api_object() of it, as in k8s_get. redact is the field redact of
+    the profile.
 
     Returns:
         The row with raw, or the row as it is if raw is None.
 
     Raises:
         Nothing."""
-    return row if raw is None else dict(row, raw=redact(raw))
+    return row if raw is None else dict(row, raw=api_object(raw, redact))
 
 
-def event_row(e: Event) -> dict[str, Any]:
-    """Get the fields of an event that tell what happened.
+def event_row(e: Event, redact: bool) -> dict[str, Any]:
+    """Get the fields of an event that tell what happened. redact is the field redact of the profile.
 
     Returns:
-        The time, the type, the reason, the object, the message and the count. raw: the API object, if
-        the event has it (raw=True).
+        The time, the type, the reason, the object, the message and the count. raw: the API object as in
+        api_row(), if the event has it (raw=True).
 
     Raises:
         Nothing."""
@@ -137,7 +138,7 @@ def event_row(e: Event) -> dict[str, Any]:
         "message": e.message,
         "count": e.count,
     }
-    return api_row(row, e.raw)
+    return api_row(row, e.raw, redact)
 
 
 def workload_row(w: Workload) -> dict[str, Any]:
@@ -185,13 +186,13 @@ def local_time(text: str) -> datetime.datetime:
     return found
 
 
-def node_row(n: K8sNode) -> dict[str, Any]:
-    """Get the fields of a Node object that tell its health, from the typed fields of K8sNode.
+def node_row(n: K8sNode, redact: bool) -> dict[str, Any]:
+    """Get the fields of a Node object that tell its health, from the typed fields of K8sNode. redact is the
+    field redact of the profile.
 
     Returns:
         The name, the conditions, unschedulable, the taints, allocatable and the versions. A missing
-        field gives "", [] or {}. raw: the API object with the values removed as in k8s_get, if n has it
-        (raw=True).
+        field gives "", [] or {}. raw: the API object as in api_row(), if n has it (raw=True).
 
     Raises:
         Nothing."""
@@ -206,7 +207,7 @@ def node_row(n: K8sNode) -> dict[str, Any]:
         "os": n.os_image,
         "runtime": n.container_runtime,
     }
-    return api_row(row, n.raw)
+    return api_row(row, n.raw, redact)
 
 
 def nft_chain_row(c: NftChain) -> dict[str, Any]:

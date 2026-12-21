@@ -14,7 +14,19 @@ from typing import Any
 from unittest import mock
 
 from _fake import PATH_PREFIX, SiteTestCase
-from ktest_api import Error, Event, FileContent, Items, Journal, JSONError, K8sNode, Limits, LogLine, Refused
+from ktest_api import (
+    Error,
+    Event,
+    FileContent,
+    Items,
+    Journal,
+    JSONError,
+    K8sNode,
+    Limits,
+    LogLine,
+    Platform,
+    Refused,
+)
 from ktest_api.concourse import Build
 from ktest_api.cri import Container
 from ktest_api.device import Device, Mlx
@@ -26,22 +38,25 @@ from ktest_mcp import profiles
 from ktest_mcp.limits import PROBE_PODS, NodeLocks, RateLimit, probe_nodes
 from ktest_mcp.pages import HEADER, PAGE_TOOL, Pager
 from ktest_mcp.profiles import PROFILES, Bounds, Profile
-from ktest_mcp.redact import LAST_APPLIED, REMOVED, api_version, redact
+from ktest_mcp.redact import LAST_APPLIED, REMOVED, api_object, api_version, file_answer, redact_file
 from ktest_mcp.rows import event_row, node_row, sandbox_row
 from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
 from ktest_mcp.tools import ToolContext
+from ktest_mcp.tools.privileged_read import PrivilegedReadTools
 from ktest_mcp.tools.probe import ProbeTools
 from ktest_mcp.tools.read import ReadTools
 from ktest_mcp.utils import ask, plain, quantity, tool_names
 
 READ_NAMES = set(tool_names(ReadTools))
 PROBE_NAMES = set(tool_names(ProbeTools))
+PRIVILEGED_NAMES = set(tool_names(PrivilegedReadTools))
 # The tools with include_raw: only the Kubernetes tools, with the values removed as in k8s_get. A node tool
 # has no include_raw: systemctl Environment= and the journal field _CMDLINE can hold a secret.
 RAW_TOOLS = ("k8s_events", "k8s_nodes", "k8s_pods")
 READ = PROFILES["read"]
 T0 = datetime.datetime(2026, 12, 20, 10, 0, 0, tzinfo=datetime.UTC)
 DIAGNOSE = PROFILES["diagnose"]
+PRIVILEGED = PROFILES["privileged-read"]
 POD_ARGS = {"from_namespace": "env", "from_pod": "p", "to_namespace": "env", "to_pod": "p"}
 
 # The arguments of each tool for the exact commands. HostileInputTest changes one argument at a time.
@@ -98,6 +113,7 @@ BASE_ARGS: dict[str, dict[str, Any]] = {
     "pod_probe": POD_ARGS,
     "pod_path": POD_ARGS,
     "pod_dns": {"namespace": "env", "pod": "p", "name": "kubernetes.default.svc.cluster.local"},
+    "node_file_sudo": {"node": "w1", "path": "/etc/hosts"},
     "result_page": {"cursor": "x", "page": 1},
 }
 
@@ -364,10 +380,13 @@ def discovery(path: str) -> bool:
 
 class ProfileTest(unittest.TestCase):
     def test_the_tools(self) -> None:
-        self.assertEqual(set(BASE_ARGS), READ_NAMES | PROBE_NAMES | {PAGE_TOOL})
-        self.assertEqual(set(PROFILES), {"read", "diagnose"})
+        self.assertEqual(set(BASE_ARGS), READ_NAMES | PROBE_NAMES | PRIVILEGED_NAMES | {PAGE_TOOL})
+        self.assertEqual(set(PROFILES), {"read", "diagnose", "privileged-read"})
         self.assertEqual(READ.tools, (ReadTools,))
         self.assertEqual(DIAGNOSE.tools, (ReadTools, ProbeTools))
+        self.assertEqual(PRIVILEGED.tools, (ReadTools, PrivilegedReadTools))
+        self.assertEqual(PRIVILEGED_NAMES, {"node_file_sudo"})
+        self.assertEqual((READ.redact, DIAGNOSE.redact, PRIVILEGED.redact), (True, True, False))
         self.assertEqual(PROBE_NAMES, {"pod_probe", "pod_path", "pod_dns"})
         self.assertEqual(set(PROBE_PODS), PROBE_NAMES)
         self.assertFalse(READ_NAMES & PROBE_NAMES)
@@ -427,6 +446,51 @@ class ProfileTest(unittest.TestCase):
                 self.assertIn(f"\n        {f.name}=", entry, (name, f.name))
             for f in dataclasses.fields(Limits) + dataclasses.fields(Bounds):
                 self.assertIn(f"\n            {f.name}=", entry, (name, f.name))
+
+
+class PrivilegedPathTest(unittest.TestCase):
+    """The file paths of the profile privileged-read, and the paths that each profile refuses."""
+
+    NEW_PATHS = (
+        "/etc/kubernetes/manifests/kube-apiserver.yaml",
+        "/etc/kubernetes/admin.conf",
+        "/etc/kubernetes/pki/ca.key",
+        "/etc/kubernetes/pki/etcd/ca.key",
+        "/var/lib/kubelet/pki/kubelet-client-current.pem",
+    )
+    # A container log. /var/log/* of the read list also matches it, but its directory is root only: in the
+    # profile read, node_file gets "Permission denied" on a real node.
+    POD_LOG = "/var/log/pods/kube-system_etcd-x_u1/etcd/0.log"
+    # The paths that no profile allows: mounted volumes (the content of Secrets), the passwords, sudo.
+    NEVER = (
+        "/var/lib/kubelet/pods/x/volumes/kubernetes.io~secret/s/token",
+        "/var/lib/kubelet/pods/x/volumes/secret",
+        "/etc/shadow",
+        "/etc/sudoers",
+        "/etc/sudoers.d/x",
+    )
+
+    def test_the_new_paths_only_in_privileged_read(self) -> None:
+        for path in self.NEW_PATHS:
+            self.assertIsNone(PRIVILEGED.limits.path_refusal(path, "allowed_file_paths"), path)
+            self.assertIsNotNone(READ.limits.path_refusal(path, "allowed_file_paths"), path)
+        self.assertIsNone(PRIVILEGED.limits.path_refusal(self.POD_LOG, "allowed_file_paths"))
+
+    def test_no_profile_allows_the_volumes_of_pods_shadow_or_sudoers(self) -> None:
+        for name, profile in PROFILES.items():
+            for path in self.NEVER:
+                self.assertIsNotNone(profile.limits.path_refusal(path, "allowed_file_paths"), (name, path))
+
+    def test_the_kubelet_settings_in_each_profile(self) -> None:
+        for name, profile in PROFILES.items():
+            for path in ("/var/lib/kubelet/config.yaml", "/var/lib/kubelet/kubeadm-flags.env"):
+                self.assertIsNone(profile.limits.path_refusal(path, "allowed_file_paths"), (name, path))
+
+    def test_privileged_read_has_the_read_list_and_the_bounds_of_read(self) -> None:
+        self.assertTrue(set(READ.limits.allowed_file_paths or ()) <= set(PRIVILEGED.limits.allowed_file_paths or ()))
+        self.assertEqual(PRIVILEGED.limits.allowed_certificate_paths, READ.limits.allowed_certificate_paths)
+        self.assertEqual((PRIVILEGED.bounds, PRIVILEGED.rate_limit), (READ.bounds, READ.rate_limit))
+        self.assertEqual((PRIVILEGED.limits.read_only, PRIVILEGED.limits.kinds), (True, READ.limits.kinds))
 
 
 class ReadOnlyWiredTest(SiteTestCase):
@@ -738,14 +802,14 @@ class ServerTest(unittest.TestCase):
             "lastTimestamp": "t1",
             "involvedObject": {"kind": "Pod", "namespace": "ns", "name": "p"},
         }
-        self.assertEqual(event_row(Event.from_raw(event))["object"], "Pod/ns/p")
-        self.assertEqual(event_row(Event.from_raw(event))["count"], 1)
+        self.assertEqual(event_row(Event.from_raw(event), True)["object"], "Pod/ns/p")
+        self.assertEqual(event_row(Event.from_raw(event), True)["count"], 1)
         node: dict[str, Any] = {
             "metadata": {"name": "n1"},
             "spec": {"unschedulable": True},
             "status": {"conditions": [{"type": "Ready", "status": "True"}]},
         }
-        row = node_row(K8sNode.from_raw(node))
+        row = node_row(K8sNode.from_raw(node), True)
         self.assertEqual((row["unschedulable"], row["conditions"][0]["status"], row["taints"]), (True, "True", []))
         full = {
             "metadata": {"name": "n1"},
@@ -757,9 +821,9 @@ class ServerTest(unittest.TestCase):
                 "nodeInfo": {"osImage": "Debian 13", "kubeletVersion": "v1.34.1"},
             },
         }
-        row = node_row(K8sNode.from_raw(full))
+        row = node_row(K8sNode.from_raw(full), True)
         self.assertNotIn("raw", row)
-        self.assertEqual(node_row(K8sNode.from_raw(full, raw=True))["raw"], full)
+        self.assertEqual(node_row(K8sNode.from_raw(full, raw=True), True)["raw"], full)
         self.assertEqual(row["taints"], [{"key": "k", "value": "", "effect": "NoSchedule"}])
         self.assertEqual(
             row["conditions"][0],
@@ -1048,10 +1112,10 @@ class RedactTest(unittest.TestCase):
             "kind": "CronJob",
             "spec": {"jobTemplate": {"spec": {"template": {"spec": {"containers": [{"env": env}]}}}}},
         }
-        self.assertEqual(redact(pod)["spec"]["containers"][0]["env"], removed)
-        self.assertEqual(redact(pod)["spec"]["initContainers"][0]["env"], removed)
+        self.assertEqual(api_object(pod, True)["spec"]["containers"][0]["env"], removed)
+        self.assertEqual(api_object(pod, True)["spec"]["initContainers"][0]["env"], removed)
         self.assertEqual(
-            redact(cron)["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["env"], removed
+            api_object(cron, True)["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["env"], removed
         )
         self.assertEqual(env[0]["value"], "secret")  # the object of the caller does not change
 
@@ -1065,23 +1129,60 @@ class RedactTest(unittest.TestCase):
             "data": {"b": "2", "a": "1"},
             "binaryData": {"c": "AA=="},
         }
-        out = redact(cm)
+        out = api_object(cm, True)
         self.assertEqual((out["data"], out["binaryData"]), ({"keys": ["a", "b"]}, {"keys": ["c"]}))
         self.assertEqual(out["metadata"], {"annotations": {"a": "b"}})  # no managedFields
 
     def test_probe_headers_and_storage_class_parameters(self) -> None:
         probe = {"httpGet": {"path": "/", "httpHeaders": [{"name": "Authorization", "value": "Bearer x"}]}}
         pod = {"kind": "Pod", "spec": {"containers": [{"livenessProbe": probe}]}}
-        headers = redact(pod)["spec"]["containers"][0]["livenessProbe"]["httpGet"]["httpHeaders"]
+        headers = api_object(pod, True)["spec"]["containers"][0]["livenessProbe"]["httpGet"]["httpHeaders"]
         self.assertEqual(headers, [{"name": "Authorization", "value": REMOVED}])
         sc = {"kind": "StorageClass", "parameters": {"secret": "s", "fs": "ext4"}}
-        self.assertEqual(redact(sc)["parameters"], {"keys": ["fs", "secret"]})
+        self.assertEqual(api_object(sc, True)["parameters"], {"keys": ["fs", "secret"]})
 
     def test_objects_without_the_fields(self) -> None:
         self.assertEqual(
-            redact({"kind": "Node", "metadata": {"annotations": None}}),
+            api_object({"kind": "Node", "metadata": {"annotations": None}}, True),
             {"kind": "Node", "metadata": {"annotations": None}},
         )
+
+    def test_without_redact_only_the_managed_fields_go(self) -> None:
+        cm: dict[str, Any] = {
+            "kind": "ConfigMap",
+            "metadata": {"annotations": {LAST_APPLIED: "{}"}, "managedFields": [{"manager": "kubectl"}]},
+            "data": {"a": "1"},
+        }
+        out = api_object(cm, False)
+        self.assertEqual(
+            out, {"kind": "ConfigMap", "metadata": {"annotations": {LAST_APPLIED: "{}"}}, "data": {"a": "1"}}
+        )
+        self.assertIn("managedFields", cm["metadata"])  # the object of the caller does not change
+
+    def test_a_kubeconfig_loses_the_client_keys_and_the_tokens(self) -> None:
+        text = (
+            "clusters:\n- cluster: {server: 'https://10.0.0.1:6443'}\n  name: k\n"
+            "users:\n- name: a\n  user: {client-certificate-data: Q0VSVA==, client-key-data: S0VZ}\n"
+            "- name: b\n  user: {token: abc}\n- name: c\n- x\n"
+        )
+        out = redact_file("/etc/kubernetes/admin.conf", text)
+        self.assertNotIn("S0VZ", out)
+        self.assertNotIn("abc", out)
+        self.assertIn("https://10.0.0.1:6443", out)
+        self.assertIn("Q0VSVA==", out)  # a certificate is not a secret
+        self.assertEqual(out.count(REMOVED), 2)
+
+    def test_a_key_or_a_bad_kubeconfig_is_removed(self) -> None:
+        self.assertEqual(redact_file("/etc/kubernetes/pki/ca.key", "KEY"), REMOVED)
+        self.assertEqual(redact_file("/etc/kubernetes/kubelet.conf", "users: [\n"), REMOVED)  # not valid YAML
+        self.assertEqual(redact_file("/etc/kubernetes/kubelet.conf", "a string"), REMOVED)  # not a mapping
+        self.assertEqual(redact_file("/etc/kubernetes/kubelet.conf", ""), REMOVED)
+        self.assertEqual(redact_file("/etc/hosts", "users: [\n"), "users: [\n")  # not a kubeconfig
+
+    def test_file_answer_keeps_truncated(self) -> None:
+        found = FileContent("/etc/kubernetes/pki/ca.key", "KEY", True)
+        self.assertEqual(file_answer(found, True), {"truncated": True, "text": REMOVED})
+        self.assertEqual(file_answer(found, False), {"truncated": True, "text": "KEY"})
 
 
 class SiteToolTest(SiteTestCase):
@@ -1545,6 +1646,86 @@ class NewReadToolTest(SiteTestCase):
             self.assertAlmostEqual(quantity(text) or 0.0, value, msg=text)
         for text in (None, "", "x", "4 m", "Gi"):
             self.assertIsNone(quantity(text), text)
+
+
+class PrivilegedReadTest(SiteTestCase):
+    """node_file_sudo and the field redact against the fake site, with the Limits of privileged-read."""
+
+    def platform(self, profile: Profile) -> Platform:
+        return self.enterContext(Platform(inventory=self.inventory, kubeconfig=self.kubeconfig, limits=profile.limits))
+
+    def test_node_file_sudo_reads_under_sudo(self) -> None:
+        tools = PrivilegedReadTools(ToolContext(self.platform(PRIVILEGED), PRIVILEGED, None))
+        found = tools.node_file_sudo("w1", "/etc/kubernetes/manifests/kube-apiserver.yaml")
+        self.assertEqual(
+            found, {"truncated": False, "text": "the text of /etc/kubernetes/manifests/kube-apiserver.yaml"}
+        )
+        path = "/etc/kubernetes/manifests/kube-apiserver.yaml"
+        self.assertEqual(self.remote_argv(), [SUDO + ["realpath", "-e", "--", path], SUDO + READ_FILE + [path]])
+
+    def test_the_refused_paths_send_nothing(self) -> None:
+        tools = PrivilegedReadTools(ToolContext(self.platform(PRIVILEGED), PRIVILEGED, None))
+        for path in PrivilegedPathTest.NEVER:
+            with self.assertRaises(ToolError, msg=path) as caught:
+                tools.node_file_sudo("w1", path)
+            self.assertIsInstance(caught.exception.__cause__, Refused)
+        self.assertEqual(self.remote_argv(), [])
+
+    def test_the_new_paths_are_read_in_privileged_read_and_refused_in_read(self) -> None:
+        privileged = PrivilegedReadTools(ToolContext(self.platform(PRIVILEGED), PRIVILEGED, None))
+        read = ReadTools(ToolContext(self.t, READ, None))
+        for path in PrivilegedPathTest.NEW_PATHS:
+            self.assertIsNotNone(privileged.node_file_sudo("w1", path), path)
+            with self.assertRaises(ToolError, msg=path):
+                read.node_file("w1", path)
+        self.assertIsNotNone(privileged.node_file_sudo("w1", PrivilegedPathTest.POD_LOG))
+
+    def test_without_redact_the_key_material_stays(self) -> None:
+        tools = PrivilegedReadTools(ToolContext(self.platform(PRIVILEGED), PRIVILEGED, None))
+        config = tools.node_file_sudo("w1", "/etc/kubernetes/admin.conf")
+        key = tools.node_file_sudo("w1", "/etc/kubernetes/pki/ca.key")
+        assert config is not None and key is not None
+        self.assertIn("client-key-data: S0VZ", config["text"])
+        self.assertIn("token: abc", config["text"])
+        self.assertIn("BEGIN PRIVATE KEY", key["text"])
+
+    def test_with_redact_the_key_material_goes(self) -> None:
+        redacting = dataclasses.replace(PRIVILEGED, redact=True)
+        tools = PrivilegedReadTools(ToolContext(self.platform(redacting), redacting, None))
+        config = tools.node_file_sudo("w1", "/etc/kubernetes/admin.conf")
+        assert config is not None
+        self.assertNotIn("S0VZ", config["text"])
+        self.assertNotIn("abc", config["text"])
+        self.assertIn("server: https://10.0.0.1:6443", config["text"])
+        self.assertEqual(config["truncated"], False)
+        self.assertEqual(
+            tools.node_file_sudo("w1", "/etc/kubernetes/pki/ca.key"), {"truncated": False, "text": REMOVED}
+        )
+        self.assertEqual(tools.node_file_sudo("w1", "/etc/kubernetes/bad.conf"), {"truncated": False, "text": REMOVED})
+
+    def test_node_file_redacts_as_node_file_sudo(self) -> None:
+        redacting = dataclasses.replace(PRIVILEGED, redact=True)
+        read = ReadTools(ToolContext(self.platform(redacting), redacting, None))
+        self.assertEqual(read.node_file("w1", "/etc/kubernetes/pki/ca.key"), {"truncated": False, "text": REMOVED})
+        config = read.node_file("w1", "/etc/kubernetes/admin.conf")
+        assert config is not None
+        self.assertNotIn("S0VZ", config["text"])
+
+    def test_k8s_get_with_and_without_redact(self) -> None:
+        for profile, value in ((READ, REMOVED), (PRIVILEGED, "secret")):
+            with self.subTest(redact=profile.redact):
+                found = ReadTools(ToolContext(self.t, profile, None)).k8s_get("Pod", "p", "env")
+                assert found is not None
+                self.assertEqual(found["spec"]["containers"][0]["env"], [{"name": "TOKEN", "value": value}])
+                self.assertNotIn("managedFields", found["metadata"])
+
+    def test_include_raw_with_and_without_redact(self) -> None:
+        for profile, value in ((READ, REMOVED), (PRIVILEGED, "secret")):
+            with self.subTest(redact=profile.redact):
+                found = ReadTools(ToolContext(self.t, profile, None)).k8s_pods(namespace="env", include_raw=True)
+                raw = found["items"][0]["raw"]
+                self.assertEqual(raw["spec"]["containers"][0]["env"], [{"name": "TOKEN", "value": value}])
+                self.assertNotIn("managedFields", raw["metadata"])
 
 
 class HostileInputTest(SiteTestCase):

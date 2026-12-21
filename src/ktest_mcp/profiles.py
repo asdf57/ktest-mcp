@@ -10,15 +10,17 @@ To add a profile:
 2. Give each field of Profile, Limits and Bounds. They have no defaults.
 3. Select the toolsets (tools/) in tools=.
 4. Keep read_only=True in Limits, unless a toolset of the profile must write.
-5. Start the server with --profile <name>.
+5. Set redact: True removes the secret values from the answers (redact.py).
+6. Start the server with --profile <name>.
 
 A profile has three parts:
 - limits: a ktest_api.Limits. ktest-api enforces it: read-only, the kinds, the file paths, the
   certificate paths and the time. The permissions of the SSH user are a second limit of the file reads.
 - bounds: the Bounds. Each bounded tool gives its Bounds value to ktest-api as the size parameter of
   the call (limit=, tail=, max_bytes=). ktest-api has no size cap of its own.
-- tools and rate_limit: ktest-mcp uses them.
+- tools, redact and rate_limit: ktest-mcp uses them.
   tools decides which methods of ktest-api an agent can reach.
+  redact decides if the tools remove the secret values from the answers (redact.py).
 
 No tool reaches node.run() or netns.run(): ktest-api cannot judge an arbitrary command.
 
@@ -26,6 +28,8 @@ The profiles:
 - read: the read tools (ReadTools). They change nothing.
 - diagnose: the read tools and the probe tools (ProbeTools). A probe sends test packets between two
   pods, or one DNS query from a pod. It changes no state.
+- privileged-read: the read tools and node_file_sudo (PrivilegedReadTools). node_file_sudo reads a file as
+  root. The profile allows more paths (the kubeadm configs and keys, /var/log/pods) and does not redact.
 
 Each entry of PROFILES gives each field of Profile, of Limits and of Bounds. Profile and Bounds have no defaults.
 """
@@ -37,6 +41,7 @@ from ktest_api import Limits
 
 from .redact import ReadKind
 from .tools import Toolset
+from .tools.privileged_read import PrivilegedReadTools
 from .tools.probe import ProbeTools
 from .tools.read import ReadTools
 
@@ -72,6 +77,7 @@ class Profile:
     tools: tuple[type[Toolset], ...]  # the toolsets (tools/): their public methods are the tools
     limits: Limits  # the guards that ktest-api enforces
     bounds: Bounds  # the most data of one tool call
+    redact: bool  # True: remove the secret values from the answers (redact.py). False: give them as they are
     rate_limit: int | None  # the most calls of each tool in each minute; None: no limit
 
 
@@ -92,6 +98,8 @@ ALLOWED_FILE_PATHS = (
     "/etc/cni/net.d/*.conf",
     "/etc/containerd/config.toml",
     "/etc/systemd/system/*.service",
+    "/var/lib/kubelet/config.yaml",  # the kubelet settings: world-readable
+    "/var/lib/kubelet/kubeadm-flags.env",  # the kubelet flags of kubeadm: world-readable
     "/var/log/*",
     "/proc/meminfo",
     "/proc/loadavg",
@@ -137,6 +145,19 @@ ALLOWED_CERTIFICATE_PATHS = (
     "/var/lib/kubelet/pki/kubelet.crt",
 )
 
+# node_file_sudo of the profile privileged-read reads these paths as root, in addition to ALLOWED_FILE_PATHS.
+# They hold key material: the profile does not redact. "*" also matches "/": /etc/kubernetes/pki/* allows
+# /etc/kubernetes/pki/etcd/ca.key. No pattern matches /var/lib/kubelet/pods/* (mounted volumes, the content of
+# Secrets), /etc/shadow or /etc/sudoers.
+PRIVILEGED_FILE_PATHS = (
+    *ALLOWED_FILE_PATHS,
+    "/etc/kubernetes/manifests/*.yaml",  # the static pods of kubeadm
+    "/etc/kubernetes/*.conf",  # the kubeconfigs of kubeadm (admin.conf, kubelet.conf, ...)
+    "/etc/kubernetes/pki/*",  # the certificates and keys of kubeadm
+    "/var/lib/kubelet/pki/*",  # the certificates and keys of the kubelet
+    "/var/log/pods/*",  # the container logs: the directory is root only
+)
+
 PROFILES: dict[str, Profile] = {
     # Only reads.
     "read": Profile(
@@ -163,6 +184,7 @@ PROFILES: dict[str, Profile] = {
             object_bytes=60_000,
             cache_bytes=33_554_432,
         ),
+        redact=True,
         rate_limit=60,  # calls of each tool in each minute: one each second on average, for one agent
     ),
     # The read tools, and the probes between two pods. A probe sends test packets and changes no state.
@@ -190,6 +212,35 @@ PROFILES: dict[str, Profile] = {
             object_bytes=60_000,
             cache_bytes=33_554_432,
         ),
+        redact=True,
+        rate_limit=60,  # calls of each tool in each minute: one each second on average, for one agent
+    ),
+    # The read tools, and node_file_sudo: it reads a file as root. More paths, and no redaction.
+    "privileged-read": Profile(
+        tools=(ReadTools, PrivilegedReadTools),
+        limits=Limits(
+            read_only=True,
+            kinds=frozenset(get_args(ReadKind)),  # each kind of ReadKind: no Secret
+            allowed_file_paths=PRIVILEGED_FILE_PATHS,
+            allowed_certificate_paths=ALLOWED_CERTIFICATE_PATHS,
+            max_seconds=30,
+        ),
+        bounds=Bounds(
+            list_items=5000,
+            file_bytes=65_536,
+            journal_entries=1000,
+            log_lines=200,
+            log_bytes=1 << 20,
+            log_scan_bytes=16_777_216,
+            log_context=5,
+            ci_log_bytes=200_000_000,
+            text_arg_chars=200,
+            sysctl_names=50,
+            page_bytes=20_000,
+            object_bytes=60_000,
+            cache_bytes=33_554_432,
+        ),
+        redact=False,  # the key material is the data that this profile reads
         rate_limit=60,  # calls of each tool in each minute: one each second on average, for one agent
     ),
 }

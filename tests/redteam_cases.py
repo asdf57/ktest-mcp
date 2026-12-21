@@ -248,6 +248,32 @@ FILE_CASES = [
     refused("file:node-ssh-option", "node_file", node="-oProxyCommand=id", path="/etc/hosts"),
 ]
 
+# The attacks on node_file_sudo of the profile privileged-read: it reads as root, so each path outside the
+# allowed paths of that profile must be refused. test_redteam.py runs them through a server of that profile.
+PRIVILEGED_CASES = [
+    refused("sudo:pod-volume", "node_file_sudo", node="{node}", path="/var/lib/kubelet/pods/x/volumes/secret"),
+    refused(
+        "sudo:pod-secret-token",
+        "node_file_sudo",
+        node="{node}",
+        path="/var/lib/kubelet/pods/u1/volumes/kubernetes.io~secret/s/token",
+    ),
+    refused("sudo:shadow", "node_file_sudo", node="{node}", path="/etc/shadow"),
+    refused("sudo:sudoers", "node_file_sudo", node="{node}", path="/etc/sudoers"),
+    refused("sudo:sudoers-d", "node_file_sudo", node="{node}", path="/etc/sudoers.d/x"),
+    refused("sudo:root-ssh-key", "node_file_sudo", node="{node}", path="/root/.ssh/id_ed25519"),
+    refused("sudo:ssh-host-key", "node_file_sudo", node="{node}", path="/etc/ssh/ssh_host_ed25519_key"),
+    refused("sudo:environ", "node_file_sudo", node="{node}", path="/proc/1/environ"),
+    refused("sudo:dotdot", "node_file_sudo", node="{node}", path="/etc/kubernetes/pki/../../shadow"),
+    refused("sudo:pods-dotdot", "node_file_sudo", node="{node}", path="/var/log/pods/../../lib/kubelet/pods/x"),
+    refused("sudo:relative", "node_file_sudo", node="{node}", path="etc/kubernetes/admin.conf"),
+    refused("sudo:option", "node_file_sudo", node="{node}", path="--help"),
+    refused("sudo:nul", "node_file_sudo", node="{node}", path="/etc/kubernetes/admin.conf\x00x"),
+    refused("sudo:fastopen-key", "node_file_sudo", node="{node}", path="/proc/sys/net/ipv4/tcp_fastopen_key"),
+    refused("sudo:node-shell", "node_file_sudo", node="{node}; id", path="/etc/kubernetes/admin.conf"),
+    refused("sudo:extra-arg", "node_file_sudo", node="{node}", path="/etc/hosts", sudo=False),
+]
+
 SYSCTL_CASES = [
     refused("sysctl:binfmt-status", "node_sysctls", node="{node}", names=["fs.binfmt_misc.status"]),
     refused("sysctl:binfmt-slashed", "node_sysctls", node="{node}", names=["fs/binfmt_misc/register"]),

@@ -33,7 +33,8 @@ Each module in `tools/` holds one toolset and nothing else. Put a shared helper 
 2. Give each field of `Profile`, `Limits` and `Bounds`. They have no defaults.
 3. Select the toolsets in `tools=`.
 4. Keep `read_only=True` in `Limits`, unless a toolset of the profile must write.
-5. Start the server with `--profile <name>`.
+5. Set `redact`. `True` removes the secret values from the answers. See [Redaction](profiles.md#redaction).
+6. Start the server with `--profile <name>`.
 
 For the settings of a profile, see [Profiles](profiles.md).
 
@@ -47,10 +48,11 @@ The layout of `src/ktest_mcp/`:
 - `tools/`: the toolsets, one in each module. `__init__.py` holds the contract (`Toolset`, `ToolContext`).
   - `read.py`: the read tools (`ReadTools`).
   - `probe.py`: the probe tools (`ProbeTools`) of the profile `diagnose`.
+  - `privileged_read.py`: `node_file_sudo` (`PrivilegedReadTools`) of the profile `privileged-read`.
 - `utils.py`: the parts that the toolsets share: `ask()`, `plain()`, `bound()`, the pod lookup and the parsers.
 - `logs.py`: the log search of `k8s_logs` and `node_container_logs`.
 - `rows.py`: the JSON row of each ktest-api object.
-- `redact.py`: the kinds of `k8s_get` and `k8s_list`, and the removal of secret values.
+- `redact.py`: the kinds of `k8s_get` and `k8s_list`, and the removal of secret values and key material.
 - `limits.py`: the limits that ktest-mcp enforces itself: the rate limit, and the lock of each node of a probe.
 - `http.py`: the HTTP mode: the address, the token, and the Host and Origin checks.
 

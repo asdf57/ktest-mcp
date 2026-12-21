@@ -7,6 +7,7 @@ For the form of each answer, see [Answers and pages](answers.md).
 
 - The profile `read` has the read tools. They read data and change nothing.
 - The profile `diagnose` has the read tools and the probe tools.
+- The profile `privileged-read` has the read tools and `node_file_sudo`.
 
 See [Profiles](profiles.md).
 
@@ -28,6 +29,8 @@ See [Profiles](profiles.md).
 - `node_filesystems`: the filesystems and their use.
 - `node_certificates`: the Kubernetes certificates and their end dates.
 - `node_file`: a file in the allowed file paths.
+- `node_file_sudo` (profile `privileged-read`): a file in the allowed file paths, read as root.
+  See [A file as root](#a-file-as-root-profile-privileged-read).
 - `node_processes`: the processes and their states.
 - `node_packages`: the dpkg packages.
 - `node_apt_history`: the apt runs: what apt installed, upgraded or removed, when, and by which user.
@@ -145,6 +148,19 @@ The query has fixed settings:
   Without dig, the tool gives an error that tells this.
 - The server takes the lock of the node of the pod, as for a probe.
 
+## A file as root (profile `privileged-read`)
+
+- `node_file_sudo`: the content of a file, read as root through sudo.
+  Use it for a file that the SSH user cannot read.
+  Examples: `/etc/kubernetes/manifests/kube-apiserver.yaml`, `/var/log/pods/*`.
+- The path must match an allowed path of the profile.
+- ktest-api checks the path and its real path (`realpath -e`, also under sudo).
+- The read is `sudo -n -- head -c <file_bytes + 1> -- <real path>`.
+- The answer has `truncated` and `text`, as for `node_file`. A missing file gives `null`.
+- The profile `privileged-read` does not redact: the answer is the file as it is.
+
+For the paths, see [The profile privileged-read](profiles.md#the-profile-privileged-read).
+
 ## Raw data
 
 The answer of a tool has the fields that ktest-api reads, not the raw data.
@@ -153,6 +169,7 @@ The argument `include_raw` adds it, only on the Kubernetes tools.
 - These tools take it: `k8s_events`, `k8s_nodes`, `k8s_pods`.
 - With `include_raw: true`, each object of the answer has `raw`: what the API sent.
 - The tool removes the values of a Kubernetes object as `k8s_get` does (env values, for example).
+  The profile `privileged-read` does not remove them. It removes only `metadata.managedFields`.
 - The node tools have no `include_raw`.
   Their raw data can hold a secret that no tool can find.
   Examples: the `Environment=` of a systemd unit, the field `_CMDLINE` of a journal entry.

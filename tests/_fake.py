@@ -7,7 +7,8 @@ It answers some reads:
 - `realpath -e -- <path>`: the path, a missing file, or a symlink (to a PCI device, or to a dated kubelet
   certificate).
 - `head -c N -- <path>`: the text of the file, a refusal, a missing file, or a FIFO that blocks until the
-  end of `timeout`.
+  end of `timeout`. /etc/kubernetes/admin.conf is a kubeconfig with a client key and a token,
+  /etc/kubernetes/bad.conf is not valid YAML, and /etc/kubernetes/pki/ca.key is a private key.
 - two /proc files, the clock (date and /proc/uptime), `ip -j -d addr show` (eth0), and openssl (no
   certificate).
 - the commands of node.facts() (timesyncd does not run), and the commands of a probe from the pod env/p:
@@ -130,7 +131,7 @@ CONFIG_MAP = {
     "data": {"password": "p", "mode": "x"},
 }
 
-# A pod with an env value, at /api/v1/namespaces/env/pods.
+# A pod with an env value and managedFields, at /api/v1/namespaces/env/pods.
 ENV_POD = {
     "apiVersion": "v1",
     "kind": "Pod",
@@ -138,6 +139,7 @@ ENV_POD = {
         "name": "p",
         "namespace": "env",
         "uid": "u1",
+        "managedFields": [{"manager": "kubelet", "operation": "Update"}],
         "ownerReferences": [{"kind": "ReplicaSet", "name": "p-1", "controller": True}],
     },
     "spec": {
@@ -209,7 +211,17 @@ PROC = {
     "/proc/net/stat/nf_conntrack": "entries drop early_drop\\n00000005 00000001 00000000\\n00000005 00000002 00000000",
     "/proc/sys/net/ipv4/ip_forward": "1",
 }
-CAT = {"/proc/meminfo": "MemTotal:  2048 kB\\n", "/proc/loadavg": "0.1 0.2 0.3 1/2 3\\n"}
+CAT = {
+    "/proc/meminfo": "MemTotal:  2048 kB\\n",
+    "/proc/loadavg": "0.1 0.2 0.3 1/2 3\\n",
+    "/etc/kubernetes/admin.conf": (
+        "apiVersion: v1\\nkind: Config\\nclusters:\\n- name: k\\n  cluster:\\n    server: https://10.0.0.1:6443\\n"
+        "users:\\n- name: admin\\n  user:\\n    client-certificate-data: Q0VSVA==\\n    client-key-data: S0VZ\\n"
+        "- name: bot\\n  user:\\n    token: abc\\n"
+    ),
+    "/etc/kubernetes/bad.conf": "users: [\\n",
+    "/etc/kubernetes/pki/ca.key": "-----BEGIN PRIVATE KEY-----\\nS0VZ\\n-----END PRIVATE KEY-----\\n",
+}
 LINKS = {
     "/sys/class/net/eth0/device/config": "/sys/devices/pci0000:00/0000:00:1f.6/config",
     "/sys/class/net/eth0/mtu": "/sys/devices/pci0000:00/0000:00:1f.6/net/eth0/mtu",

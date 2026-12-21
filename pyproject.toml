@@ -9,6 +9,7 @@ dependencies = [
     "ktest-api @ git+ssh://git@github.com/asdf57/ktest-api.git@main",
     "anyio>=4.0",
     "mcp>=2.3.0",
+    "pyyaml>=6",
     "starlette>=1.0",
     "uvicorn>=0.30",
 ]
@@ -36,6 +37,7 @@ dev = [
     "ruff>=0.15",
     "pytest>=9.2.0",
     "pytest-xdist>=3.9.0",
+    "types-pyyaml",
 ]
 
 [tool.ruff]

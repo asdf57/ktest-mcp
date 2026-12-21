@@ -184,7 +184,7 @@ def plain(value: Any) -> Any:
     - str, int, float, bool and None stay as they are.
     - A list or a tuple becomes a list. A dict keeps its str keys.
     - A dataclass becomes a dict of its fields. The field raw is always left out: a Kubernetes tool adds
-      raw itself, with the values removed (api_row).
+      raw itself, through api_row().
     - Each other value (a back-reference such as Interface.netns, a node or a client) is left out.
 
     Returns:
@@ -248,6 +248,20 @@ def check_match(match: str | None, chars: int) -> None:
         raise ToolError(f"match must have 1 to {chars} characters")
     if match is not None and "\x00" in match:
         raise ToolError("match must not have a NUL character")
+
+
+def get_node(api: Platform, name: str) -> Node:
+    """Get a node of the site by its name or address.
+
+    Returns:
+        The node.
+
+    Raises:
+        ToolError: the site has no such node."""
+    node = ask(api.node, name)
+    if node is None:
+        raise ToolError(f"no node {name!r}; nodes: {[n.name for n in api.nodes]}")
+    return node
 
 
 def get_pod(api: Platform, namespace: str, name: str) -> Pod:

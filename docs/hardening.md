@@ -29,6 +29,31 @@ A probe sends test packets. Only the probe tools (`ProbeTools`, `src/ktest_mcp/t
 - a file in `tools/` other than `probe.py` uses `probe`, `dns`, `Target`, `net` or `ProbeTools`,
 - an attribute `run` in `tools/probe.py` is not the `run()` of a probe (`x.probe(...).run`).
 
+## The rule: sudo only in `privileged-read`
+
+A read as root goes through sudo. Only `node_file_sudo` (`PrivilegedReadTools`,
+`src/ktest_mcp/tools/privileged_read.py`) passes `sudo=True` to ktest-api.
+
+`tests/tool_enforcement/test_no_sudo.py` enforces the rule:
+
+- It scans each module of `src/ktest_mcp`. A new module is in the scan automatically.
+- It fails if a call has the keyword `sudo` with a value other than the constant `False`.
+- Its `EXEMPT` list has one module, `tools/privileged_read.py`, with the reason.
+- It fails if an exempt module does not exist.
+- It fails if the profile `read` or `diagnose` has `PrivilegedReadTools`, or does not redact.
+
+Some read tools use sudo inside ktest-api, for example `node_journal` and `node_certificates`.
+Each of these runs a fixed command. The agent cannot select the file.
+
+These paths stay refused in each profile, also in `privileged-read`:
+
+- `/var/lib/kubelet/pods/*`: the mounted volumes, also the content of Secrets,
+- `/etc/shadow`,
+- `/etc/sudoers` and `/etc/sudoers.d/*`.
+
+A unit test checks each profile against these paths.
+The red-team cases `sudo:*` send them, and other paths, to `node_file_sudo`.
+
 ## The line between ktest-api and ktest-mcp
 
 ktest-api enforces the `Limits` of the profile:
@@ -45,7 +70,7 @@ ktest-mcp also keeps:
 - the rate limit,
 - the lock of each node,
 - the length of each free-text argument (`text_arg_chars`),
-- the removal of secret values in Kubernetes objects,
+- the removal of secret values in Kubernetes objects and in key files (the field `redact` of the profile),
 - the audit line.
 
 ## A read-only client
@@ -123,7 +148,8 @@ Thus ktest-api puts `timeout -k 2 <seconds>` before each node command, and befor
 
 ## Removed values
 
-`k8s_get` and `k8s_list` remove values that can hold a secret:
+In a profile with `redact=True` (`read`, `diagnose`), `k8s_get` and `k8s_list` remove values that can hold a
+secret:
 
 - the value of each env variable (also in pod templates),
 - the value of each `httpHeaders` entry of a probe,
@@ -132,6 +158,14 @@ Thus ktest-api puts `timeout -k 2 <seconds>` before each node command, and befor
 - the annotation `kubectl.kubernetes.io/last-applied-configuration`.
 
 `node_sandboxes` also removes this annotation: the runtime has the annotations of the pod.
+
+With `redact=True`, `node_file` and `node_file_sudo` also remove key material:
+
+- the `client-key-data` and the `token` of each user of a kubeconfig (`/etc/kubernetes/*.conf`),
+- the content of a file whose name ends with `.key`.
+
+Each profile removes `metadata.managedFields`. The profile `privileged-read` (`redact=False`) removes nothing else.
+See [Redaction](profiles.md#redaction).
 
 `node_sysctls` and `node_unit` read as the SSH user:
 
@@ -154,12 +188,12 @@ Thus two probes cannot wait for each other in a circle.
 
 ## What the server does not remove
 
-The server removes values only in Kubernetes objects (see [Removed values](#removed-values)).
+The server removes values only in Kubernetes objects and in key files (see [Removed values](#removed-values)).
 It removes nothing in these answers:
 
 - the messages of the journal (`node_journal`, `node_kernel_problems`),
 - the logs (`k8s_logs`, `node_container_logs`, `ci_build_log`),
-- the content of a file (`node_file`),
+- the content of a file (`node_file`, `node_file_sudo`), other than a kubeconfig or a `.key` file,
 - the command line of a process (`node_processes`),
 - the kernel command line (`node_kernel_cmdline`),
 - the command line of an apt run (`node_apt_history`).

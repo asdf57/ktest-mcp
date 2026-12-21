@@ -3,6 +3,7 @@
 Each module in this package holds one toolset and nothing else:
 - read.py: ReadTools. They read and change nothing.
 - probe.py: ProbeTools. The probes between two pods, and the DNS query from a pod.
+- privileged_read.py: PrivilegedReadTools. The reads of a file as root, through sudo.
 tests/tool_enforcement/test_toolsets.py fails if a module here holds more than its toolset.
 
 The parts that the toolsets share are modules of ktest_mcp, not of this package:
@@ -24,9 +25,11 @@ The rules for each tool:
 - A tool calls only methods of ktest-api that run a fixed command or a fixed API request.
 - A tool never calls node.run() or netns.run().
 - Only tools/probe.py sends a probe or a DNS query.
+- Only tools/privileged_read.py passes sudo=True to ktest-api.
 - Each call of ktest-api that can return much data gets its size from bound().
 
-The static checks in tests/tool_enforcement/ (test_no_run.py, test_no_probe.py, test_bounds.py) scan each
+The static checks in tests/tool_enforcement/ (test_no_run.py, test_no_probe.py, test_no_sudo.py,
+test_bounds.py) scan each
 module of ktest_mcp, except a short EXEMPT list in each test with the reason for each entry. A new module is in the
 scan automatically."""
 

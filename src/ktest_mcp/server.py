@@ -18,6 +18,8 @@ Profile:
 - The Limits of the profile go to the Platform of ktest-api. ktest-api enforces them.
 - In the profiles "read" (the default) and "diagnose", Limits.read_only refuses each write action of ktest-api.
 - The profile "diagnose" also has the probes between two pods and the DNS query from a pod (ProbeTools).
+- The profile "privileged-read" also has node_file_sudo (PrivilegedReadTools): it reads a file as root. It allows
+  more paths, and its answers are not redacted.
 
 The server is the limit. Give the agent only these tools: no shell, no file tools, no web.
 
@@ -75,7 +77,8 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
 - Probes (only in the profile diagnose): pod_probe (reachability, loss, round trip, MTU) and pod_path (the
   interface out and the interfaces where the packets arrive) between two pods. pod_dns: one DNS query from a pod.
 - Objects: k8s_pods, k8s_get, k8s_list (a fixed list of kinds, no Secrets; env values and ConfigMap data are
-  removed). Files and sysctls: node_file (in the paths of the profile).
+  removed, except in the profile privileged-read). Files and sysctls: node_file (in the paths of the profile).
+- A file that the SSH user cannot read (only in the profile privileged-read): node_file_sudo reads it as root.
 - CI: ci_builds gives the builds of a Concourse job, ci_build_log the log of a build, if the server has a Concourse.
 Answers:
 - An answer is null ("not there"), a small object, or an object with items (a list) or text (a str).
@@ -353,7 +356,8 @@ def main() -> None:
         choices=list(PROFILES),
         default="read",
         help="the tools and the limits of the server (default: read). read: only reads; Limits.read_only "
-        "refuses each write action. diagnose: the read tools, probes between two pods and DNS from a pod",
+        "refuses each write action. diagnose: the read tools, probes between two pods and DNS from a pod. "
+        "privileged-read: the read tools and node_file_sudo (reads a file as root), more paths, no redaction",
     )
     parser.add_argument(
         "--http",
