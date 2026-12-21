@@ -90,15 +90,46 @@ def file_text(node: Node, path: str) -> str | None:
     return found.text if found is not None else None
 
 
+# The value of plain() for a value that is not plain data: the caller leaves it out.
+SKIP = object()
+
+
+def plain(value: Any, include_raw: bool = False) -> Any:
+    """Convert a value to plain data for a tool result. The only serializer of the tools.
+
+    - str, int, float, bool and None stay as they are.
+    - A list or a tuple becomes a list. A dict keeps its str keys.
+    - A dataclass becomes a dict of its fields. The field raw is left out, unless include_raw is True.
+    - Each other value (a back-reference such as Interface.netns, a node or a client) is left out.
+
+    Returns:
+        The plain data, or SKIP if the value is not plain data.
+
+    Raises:
+        Nothing."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [v for v in (plain(i, include_raw) for i in value) if v is not SKIP]
+    if isinstance(value, dict):
+        pairs = ((k, plain(v, include_raw)) for k, v in value.items() if isinstance(k, str))
+        return {k: v for k, v in pairs if v is not SKIP}
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        fields = (f.name for f in dataclasses.fields(value) if f.name != "raw" or include_raw)
+        pairs = ((name, plain(getattr(value, name), include_raw)) for name in fields)
+        return {k: v for k, v in pairs if v is not SKIP}
+    return SKIP
+
+
 def as_dicts(items: list[Any]) -> list[dict[str, Any]]:
-    """Convert dataclass objects to dicts.
+    """Convert dataclass objects to plain dicts with plain().
 
     Returns:
         One dict for each item, in the same order.
 
     Raises:
         Nothing."""
-    return [dataclasses.asdict(i) for i in items]
+    return [plain(i) for i in items]
 
 
 class ReadTools:
@@ -287,7 +318,7 @@ class ReadTools:
                 also gives a ToolError with its message."""
         found = ask(self._node(node).filesystems)
         return [
-            dict(dataclasses.asdict(f), used_percent=round(100 * f.used / f.size) if f.size else 0)
+            dict(plain(f), used_percent=round(100 * f.used / f.size) if f.size else 0)
             for f in found
             if pseudo or f.kind not in PSEUDO_FILESYSTEMS
         ]
@@ -311,7 +342,7 @@ class ReadTools:
                 continue  # a pattern: it allows the real path of a symlink
             cert = ask(n.certificate, path)
             if cert is not None:
-                found.append(dict(dataclasses.asdict(cert), days_left=int((cert.not_after - now) / 86400)))
+                found.append(dict(plain(cert), days_left=int((cert.not_after - now) / 86400)))
         return found
 
     def node_iptables(
@@ -511,8 +542,7 @@ class ReadTools:
                 API refuses the call. A failure of ktest-api (the API, the time) also gives a
                 ToolError with its message."""
         pods = ask(self.api.k8s.pods, namespace=namespace, selector=selector, node=node, limit=max_items)
-        rows = [{k: v for k, v in dataclasses.asdict(p).items() if k != "raw"} for p in pods]
-        return {"truncated": pods.truncated, "items": rows}
+        return {"truncated": pods.truncated, "items": as_dicts(pods)}
 
     def ci_build_log(
         self,
@@ -625,7 +655,7 @@ def node_row(n: K8sNode) -> dict[str, Any]:
             for kind, state in n.conditions.items()
         ],
         "unschedulable": n.unschedulable,
-        "taints": [dataclasses.asdict(t) for t in n.taints],
+        "taints": as_dicts(n.taints),
         "allocatable": n.allocatable,
         "kubelet": n.kubelet_version,
         "kernel": n.kernel_version,

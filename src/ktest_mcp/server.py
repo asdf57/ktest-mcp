@@ -34,7 +34,7 @@ from typing import Any, override
 
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import CallToolResult, ToolAnnotations
 
 from ktest_api import Platform, concourse
@@ -93,7 +93,9 @@ class AuditedServer(MCPServer):
 
         Raises:
             ToolError: as MCPServer.call_tool; the call has an argument that the tool does not have; or the
-                call is over the rate limit. The log line tells "error" then."""
+                call is over the rate limit. The log line tells "error" then. An unexpected exception in
+                the tool becomes a ToolError "internal error in <tool>: <type>: <message>"; the log has
+                its traceback."""
         outcome, size = "error", 0
         known = self.params.get(name, set())
         unknown = [k for k in arguments if k not in known]
@@ -111,6 +113,10 @@ class AuditedServer(MCPServer):
                 result = await super().call_tool(name, arguments, context)
             outcome, size = "ok", answer_size(result)
             return result
+        except UnexpectedToolError as e:
+            cause = e.__cause__ or e
+            log.error("internal error in %s", name, exc_info=cause)
+            raise ToolError(f"internal error in {name}: {type(cause).__name__}: {cause}") from cause
         finally:
             args = audit_args(arguments, known)
             log.info(

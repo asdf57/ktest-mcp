@@ -1,6 +1,7 @@
 """The MCP server: its profiles and tools, the values that they refuse, and the commands that they send."""
 
 import asyncio
+import json
 import dataclasses
 import inspect
 import threading
@@ -14,13 +15,15 @@ from _fake import SiteTestCase
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ktest_api.device import Device, Mlx
+from ktest_api.net import ProbeResult, TcState
 from ktest_api import Error, Event, FileContent, Items, Journal, JSONError, K8sNode, Limits, LogText, Refused
 from ktest_mcp.limits import NodeLocks, RateLimit
 from ktest_mcp import profiles
 from ktest_mcp.profiles import PROFILES, Profile
 from ktest_mcp.redact import REMOVED, api_version, redact
 from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
-from ktest_mcp.tools import ReadTools, ask, event_row, node_row, tool_names
+from ktest_mcp.tools import ReadTools, ask, event_row, node_row, plain, tool_names
 
 READ_NAMES = set(tool_names(ReadTools))
 READ = PROFILES["read"]
@@ -691,6 +694,55 @@ class SiteToolTest(SiteTestCase):
                 self.assertEqual(self.remote_argv(), COMMANDS[name])
                 calls = [c for c in self.api_calls() if not discovery(c[1])]
                 self.assertEqual(calls, API_CALLS.get(name, []))
+
+    def test_each_tool_gives_json_through_the_server(self) -> None:
+        ci = mock.Mock()
+        ci.build_log_lines.side_effect = lambda *_, **__: iter_lines(["a", "b"])
+        with self.assertLogs("ktest_mcp"):
+            server = build("read", PROFILES["read"], self.t, ci)
+        for name in sorted(READ_NAMES):
+            with self.subTest(tool=name), self.assertLogs("ktest_mcp"):
+                result = call(server, name, BASE_ARGS[name])
+                self.assertFalse(result.is_error)
+                json.dumps(result.structured_content)
+                for item in result.content:
+                    json.loads(item.text)
+        interfaces = call(server, "node_interfaces", {"node": "w1"}).structured_content
+        self.assertEqual([i["name"] for i in interfaces["result"]], ["eth0"])
+        self.assertNotIn("netns", interfaces["result"][0])
+
+    def test_plain_skips_back_references_and_raw(self) -> None:
+        node = self.t.node("w1")
+        assert node is not None
+        (eth0,) = node.netns.interfaces()
+        objects = [
+            eth0,
+            node.netns.at("eth0"),
+            TcState(node.netns, "eth0", [], {"ingress": [], "egress": []}),
+            Device(node=node, address="0000:3b:00.0", bus="pci", driver="mlx5_core", role="pf", numa_node=None),
+            Mlx(node, "0000:3b:00.0"),
+            ProbeResult(node.netns.probe("10.0.0.2")),
+        ]
+        for obj in objects:
+            with self.subTest(cls=type(obj).__name__):
+                found = plain(obj)
+                json.dumps(found)
+                self.assertFalse({"netns", "node", "probe", "raw"} & set(found))
+        self.assertEqual(plain(eth0)["name"], "eth0")
+        self.assertIn("raw", plain(eth0, include_raw=True))
+
+    def test_an_unexpected_exception_tells_its_type_and_message(self) -> None:
+        with self.assertLogs("ktest_mcp"):
+            server = build("read", PROFILES["read"], self.t)
+        with (
+            mock.patch.object(ReadTools, "_node", side_effect=TypeError("cannot pickle '_thread.lock' object")),
+            self.assertLogs("ktest_mcp") as logs,
+            self.assertRaisesRegex(
+                ToolError, r"internal error in node_interfaces: TypeError: cannot pickle '_thread.lock' object"
+            ),
+        ):
+            call(server, "node_interfaces", {"node": "w1"})
+        self.assertIn("Traceback", "\n".join(logs.output))
 
     def test_node_file_reads_without_sudo(self) -> None:
         read = self.tools()
