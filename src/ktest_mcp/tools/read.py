@@ -148,8 +148,9 @@ class ReadTools:
         - The tool reads as the SSH user, without sudo.
         - The answer has at most the file_bytes of the profile (Bounds). truncated tells if the file is longer.
         - A read that does not end in the max_seconds of the profile (a FIFO) fails.
-        - If the profile redacts (read, diagnose), the tool removes the key material: the client-key-data and
-          the token of each user of a kubeconfig (/etc/kubernetes/*.conf), and the content of a .key file.
+        - If the profile has the file filter (read, diagnose), the tool removes the key material: the
+          client-key-data and the token of each user of a kubeconfig (/etc/kubernetes/*.conf), and the content
+          of a .key file.
 
         Returns:
             null if the file does not exist. Else truncated and text: the content.
@@ -166,7 +167,7 @@ class ReadTools:
     def node_processes(self, node: str, name: str = "") -> dict[str, Any]:
         """The processes on a node whose command name contains name (literal; empty: all). Each has
         its state as the STAT column of ps (R, S, D, Z, ...), its age in seconds and its command line. The
-        command line is not redacted: it can hold a secret that a program got as an argument.
+        command line is not filtered: it can hold a secret that a program got as an argument.
         Filters: name.
 
         Returns:
@@ -709,9 +710,9 @@ class ReadTools:
 
     def k8s_get(self, kind: ReadKind, name: str, namespace: str | None = None) -> dict[str, Any] | None:
         """One Kubernetes object of a kind in the list (no Secret). The tool removes metadata.managedFields.
-        If the profile redacts (read, diagnose), the tool also removes the values that can hold a secret: env
-        values, probe httpHeaders values, the data of a ConfigMap and the parameters of a StorageClass (the keys
-        stay), and the last-applied annotation.
+        If the profile has the secret filters (read, diagnose), the tool also removes the values that can hold a
+        secret: env values, probe httpHeaders values, the data of a ConfigMap and the parameters of a
+        StorageClass (the keys stay), and the last-applied annotation.
 
         Returns:
             The object, or null if it does not exist.

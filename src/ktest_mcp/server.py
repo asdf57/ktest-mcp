@@ -358,7 +358,7 @@ def main() -> None:
         default="read",
         help="the tools and the limits of the server (default: read). read: only reads; Limits.read_only "
         "refuses each write action. diagnose: the read tools, probes between two pods and DNS from a pod. "
-        "privileged-read: the read tools and node_file_sudo (reads a file as root), more paths, no redaction",
+        "privileged-read: the read tools and node_file_sudo (reads a file as root), more paths, no secret filters",
     )
     parser.add_argument(
         "--http",

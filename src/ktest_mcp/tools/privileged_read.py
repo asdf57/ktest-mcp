@@ -30,7 +30,7 @@ class PrivilegedReadTools:
         - ktest-api checks the path and its real path (realpath, under sudo) against the allowed paths.
         - The answer has at most the file_bytes of the profile (Bounds). truncated tells if the file is longer.
         - A read that does not end in the max_seconds of the profile (a FIFO) fails.
-        - If the profile redacts, the tool removes the key material, as node_file does.
+        - If the profile has the file filter, the tool removes the key material, as node_file does.
 
         Returns:
             null if the file does not exist. Else truncated and text: the content.

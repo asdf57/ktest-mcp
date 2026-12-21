@@ -81,7 +81,7 @@ There are three profiles:
 
 - `read` (the default): the read tools. They change nothing.
 - `diagnose`: the read tools and the probe tools. A probe changes no state.
-- `privileged-read`: the read tools and `node_file_sudo` (a file as root). More paths, no redaction.
+- `privileged-read`: the read tools and `node_file_sudo` (a file as root). More paths, no secret filters.
 
 For all the options, HTTP mode and the audit line, see [Running the server](docs/running.md).
 
