@@ -12,16 +12,14 @@ import dataclasses
 import datetime
 import re
 import time
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from ktest_api import (
     Error,
     Items,
     LogLine,
     Node,
-    Platform,
     Table,
-    concourse,
 )
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -31,6 +29,7 @@ from .common import (
     PSEUDO_FILESYSTEMS,
     TOP_SORT,
     NftFamily,
+    ToolContext,
     as_dicts,
     ask,
     bound,
@@ -57,18 +56,21 @@ from .rows import (
 )
 
 if TYPE_CHECKING:
-    from ..profiles import Bounds, Profile  # profiles.py imports this module for the tool classes
+    from ..profiles import Bounds  # profiles.py imports this module for the tool classes
 
 
 class ReadTools:
     """The tools that only read. Each public method is a tool, and the server always offers it."""
 
-    def __init__(self, api: Platform, profile: "Profile", ci: concourse.Concourse | None = None) -> None:
+    category: ClassVar[str] = "read"
+    read_only: ClassVar[bool] = True
+
+    def __init__(self, ctx: ToolContext) -> None:
         """Keep the Platform, the profile and the Concourse for ci_build_log (None: the server has no CI
         tool). Raises nothing."""
-        self.api = api
-        self.profile = profile
-        self.ci = ci  # None: the server has no CI tool
+        self.api = ctx.api
+        self.profile = ctx.profile
+        self.ci = ctx.ci  # None: the server has no CI tool
 
     def _node(self, name: str) -> Node:
         """Returns the node with this name or address. Raises ToolError if the site has no such node."""

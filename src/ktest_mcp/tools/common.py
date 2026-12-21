@@ -3,17 +3,45 @@
 import dataclasses
 import re
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, ParamSpec, Protocol, TypeVar
 
 from ktest_api import (
     Error,
     JSONError,
     Node,
+    Platform,
+    concourse,
 )
 from mcp.server.mcpserver.exceptions import ToolError
 
 if TYPE_CHECKING:
-    pass  # profiles.py imports this module for the tool classes
+    from ..profiles import Profile  # profiles.py imports this module for Toolset
+
+
+@dataclasses.dataclass(frozen=True)
+class ToolContext:
+    """What the server gives each toolset when it starts.
+
+    - api: the Platform of the site.
+    - profile: the profile of the server.
+    - ci: the Concourse. None: the server has no CI tool."""
+
+    api: Platform
+    profile: "Profile"
+    ci: concourse.Concourse | None
+
+
+class Toolset(Protocol):
+    """The contract of a toolset: a class in tools/ whose public methods are tools.
+
+    - category: the name of the toolset in the start log, for example "read".
+    - read_only: the MCP hint read_only_hint of each tool of the toolset.
+    - __init__ takes the ToolContext."""
+
+    category: ClassVar[str]
+    read_only: ClassVar[bool]
+
+    def __init__(self, ctx: ToolContext) -> None: ...
 
 
 P = ParamSpec("P")

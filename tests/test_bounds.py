@@ -15,6 +15,7 @@ from unittest import mock
 from _fake import SiteTestCase
 
 from ktest_mcp.profiles import PROFILES
+from ktest_mcp.tools.common import ToolContext
 from ktest_mcp.tools.read import ReadTools
 
 SRC = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp"
@@ -116,7 +117,7 @@ def contains(words: list[str], part: list[str]) -> bool:
 
 class HugeArgumentTest(SiteTestCase):
     def test_a_huge_argument_gets_the_bound(self) -> None:
-        read = ReadTools(self.t, READ)
+        read = ReadTools(ToolContext(self.t, READ, None))
         for name, (args, part) in NODE_CASES.items():
             with self.subTest(tool=name):
                 self.log.write_text("")
@@ -133,7 +134,7 @@ class HugeArgumentTest(SiteTestCase):
         ci = mock.Mock()
         ci.build_log_lines.return_value.__iter__ = lambda _: iter([f"line {i}" for i in range(500)])
         ci.build_log_lines.return_value.truncated = False
-        out = ReadTools(api, READ, ci=ci).ci_build_log("p", "j", build_number=1, tail=HUGE)
+        out = ReadTools(ToolContext(api, READ, ci)).ci_build_log("p", "j", build_number=1, tail=HUGE)
         assert out is not None
         self.assertEqual((len(out["text"].splitlines()), out["tail"]), (READ.bounds.log_lines, READ.bounds.log_lines))
         self.assertEqual(ci.build_log_lines.call_args.kwargs["max_bytes"], READ.bounds.ci_log_bytes)

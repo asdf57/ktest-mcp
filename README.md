@@ -1101,6 +1101,29 @@ ktest-mcp uses only the public API of ktest-api.
 
 ## Development
 
+### Add a toolset
+
+A toolset is a class in `src/ktest_mcp/tools/`. Each public method is a tool.
+
+1. Make the file `tools/<name>.py` with a class that has:
+   - `category`: its name in the start log, for example `"read"`.
+   - `read_only`: the MCP hint `read_only_hint` of each of its tools.
+   - `__init__(self, ctx: ToolContext)`: the Platform, the profile and the Concourse.
+2. Add the class to `tools=` of a profile in `profiles.py`.
+
+The static checks scan each file in `tools/`. A new file is in the scan automatically.
+`tests/test_toolsets.py` fails if a toolset breaks the contract, or if no profile has it.
+
+### Add a profile
+
+1. Add an entry to `PROFILES` in `profiles.py`: the name and a `Profile`.
+2. Give each field of `Profile`, `Limits` and `Bounds`. They have no defaults.
+3. Select the toolsets in `tools=`.
+4. Keep `read_only=True` in `Limits`, unless a toolset of the profile must write.
+5. Start the server with `--profile <name>`.
+
+### Layout
+
 The layout of `src/ktest_mcp/`:
 
 - `server.py`: the command line, the server with its audit line, the instructions for the agent, and `main`.

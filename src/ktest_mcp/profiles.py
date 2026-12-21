@@ -3,7 +3,14 @@
 A profile holds each setting that decides what an agent may touch, and how much.
 - The server selects one profile at start (--profile).
 - The profile stays the same while the server runs.
-- To add or change a profile, edit PROFILES in this file.
+- To change a profile, edit its entry in PROFILES in this file.
+
+To add a profile:
+1. Add an entry to PROFILES: the name and a Profile.
+2. Give each field of Profile, Limits and Bounds. They have no defaults.
+3. Select the toolsets (tools/) in tools=.
+4. Keep read_only=True in Limits, unless a toolset of the profile must write.
+5. Start the server with --profile <name>.
 
 A profile has three parts:
 - limits: a ktest_api.Limits. ktest-api enforces it: read-only, the kinds, the file paths, the
@@ -29,6 +36,7 @@ from typing import get_args
 from ktest_api import Limits
 
 from .redact import ReadKind
+from .tools.common import Toolset
 from .tools.probe import ProbeTools
 from .tools.read import ReadTools
 
@@ -61,7 +69,7 @@ class Bounds:
 class Profile:
     """The settings of a server that decide what an agent may touch, and how much."""
 
-    tools: tuple[type, ...]  # the tool classes
+    tools: tuple[type[Toolset], ...]  # the toolsets (tools/): their public methods are the tools
     limits: Limits  # the guards that ktest-api enforces
     bounds: Bounds  # the most data of one tool call
     rate_limit: int | None  # the most calls of each tool in each minute; None: no limit

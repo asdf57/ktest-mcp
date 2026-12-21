@@ -1,0 +1,57 @@
+"""The contract of the toolsets (tools/). A toolset is a class whose public methods are tools.
+
+- Each toolset in tools/ has category and read_only, and its constructor takes a ToolContext.
+- Each toolset is in a profile: a toolset that no profile has is dead code.
+- Each toolset of a profile is in tools/."""
+
+import importlib
+import inspect
+import pathlib
+import unittest
+
+from ktest_mcp.profiles import PROFILES
+from ktest_mcp.tools.common import ToolContext
+
+TOOLS = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp" / "tools"
+
+
+def toolsets() -> list[type]:
+    """Each class in tools/ with the attribute category: the toolsets."""
+    found = []
+    for path in sorted(TOOLS.glob("*.py")):
+        module = importlib.import_module(f"ktest_mcp.tools.{path.stem}")
+        for _, cls in inspect.getmembers(module, inspect.isclass):
+            if cls.__module__ == module.__name__ and "category" in vars(cls):
+                found.append(cls)
+    return found
+
+
+class ToolsetTest(unittest.TestCase):
+    def test_each_toolset_has_the_contract(self) -> None:
+        found = toolsets()
+        self.assertGreaterEqual(len(found), 2)
+        for cls in found:
+            self.assertIsInstance(vars(cls)["category"], str, cls.__name__)
+            self.assertIsInstance(vars(cls)["read_only"], bool, cls.__name__)
+            params = list(inspect.signature(cls.__init__).parameters)
+            self.assertEqual(params, ["self", "ctx"], cls.__name__)
+            self.assertIs(inspect.signature(cls.__init__).parameters["ctx"].annotation, ToolContext)
+
+    def test_the_categories_are_unique(self) -> None:
+        categories = [vars(cls)["category"] for cls in toolsets()]
+        self.assertEqual(len(categories), len(set(categories)))
+
+    def test_each_toolset_is_in_a_profile(self) -> None:
+        used = {cls for p in PROFILES.values() for cls in p.tools}
+        for cls in toolsets():
+            self.assertIn(cls, used, f"{cls.__name__}: no profile has it")
+
+    def test_each_toolset_of_a_profile_is_in_tools(self) -> None:
+        found = toolsets()
+        for name, p in PROFILES.items():
+            for cls in p.tools:
+                self.assertIn(cls, found, f"{name}: {cls.__name__} is not a toolset in tools/")
+
+
+if __name__ == "__main__":
+    unittest.main()

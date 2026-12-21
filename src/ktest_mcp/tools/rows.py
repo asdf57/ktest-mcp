@@ -1,7 +1,7 @@
 """The rows of the tools: each function makes the JSON row of one ktest-api object."""
 
 import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ktest_api import (
     Device,
@@ -23,9 +23,6 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from ..redact import LAST_APPLIED, redact
 from .common import as_dicts, ask, percent, plain, quantity
-
-if TYPE_CHECKING:
-    pass  # profiles.py imports this module for the tool classes
 
 
 def device_row(device: Device, interfaces: dict[str, Interface]) -> dict[str, Any]:

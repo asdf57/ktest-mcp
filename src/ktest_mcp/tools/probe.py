@@ -14,12 +14,12 @@ captures only the headers of the echo requests to the target, at most 3 packets 
 about 4 s. tests/test_no_run.py checks that each run() in this module is the run() of a probe, and
 tests/test_no_probe.py checks that the read tools send no probe."""
 
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from ktest_api import Platform, Pod, net
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .common import ask, plain
+from .common import ToolContext, ask, plain
 from .rows import probe_row
 
 # The tools of ProbeTools, and the arguments of each that name a pod: (namespace, pod). The server takes the
@@ -39,9 +39,12 @@ MTU_MAX = 9216
 class ProbeTools:
     """The tools that send test packets from one pod to another pod. Each public method is a tool."""
 
-    def __init__(self, api: Platform) -> None:
+    category: ClassVar[str] = "probe"
+    read_only: ClassVar[bool] = True  # a probe sends test packets and changes no state
+
+    def __init__(self, ctx: ToolContext) -> None:
         """Keep the Platform. Raises nothing."""
-        self.api = api
+        self.api = ctx.api
 
     def _pod(self, namespace: str, name: str) -> tuple[Pod, str]:
         """Returns the pod and its first IPv4 address: find_pod(). Raises ToolError as find_pod()."""

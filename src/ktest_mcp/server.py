@@ -46,9 +46,8 @@ from .limits import NodeLocks, RateLimit
 from .pages import PAGE_TOOL, Pager, Reply
 from .profiles import PROFILES, Profile
 from .stdio import run_stdio
-from .tools.common import tool_names
+from .tools.common import ToolContext, tool_names
 from .tools.probe import ProbeTools, probe_nodes
-from .tools.read import ReadTools
 
 INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a site. Start with nodes.
 - Services, their state and their start order: node_units (the times are seconds since the boot).
@@ -89,11 +88,6 @@ log = logging.getLogger("ktest_mcp")
 
 READ_HINT = ToolAnnotations(read_only_hint=True)
 
-# The hint and the name of each tool class.
-# A probe sends test packets and changes no state: it has the read-only hint too.
-HINTS: dict[type, ToolAnnotations] = {ReadTools: READ_HINT, ProbeTools: READ_HINT}
-
-CATEGORIES: dict[type, str] = {ReadTools: "read", ProbeTools: "probe"}
 
 PROBE_TOOLS = frozenset(tool_names(ProbeTools))
 
@@ -266,16 +260,18 @@ def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | 
 
     Raises:
         Nothing."""
-    objects: dict[type, object] = {ReadTools: ReadTools(api, profile, ci), ProbeTools: ProbeTools(api)}
+    ctx = ToolContext(api, profile, ci)
     skip = set() if ci is not None else {"ci_builds", "ci_build_log"}
     pager = Pager(profile.bounds)
     server = AuditedServer(name, api, pager, RateLimit(profile.rate_limit) if profile.rate_limit else None)
     counts = []
     for cls in profile.tools:
+        toolset = cls(ctx)
+        hint = ToolAnnotations(read_only_hint=cls.read_only)
         names = [n for n in tool_names(cls) if n not in skip]
         for tool in names:
-            server.add_tool_of(getattr(objects[cls], tool), HINTS[cls])
-        counts.append(f"{len(names)} {CATEGORIES[cls]}")
+            server.add_tool_of(getattr(toolset, tool), hint)
+        counts.append(f"{len(names)} {cls.category}")
     server.add_tool_of(pager.result_page, READ_HINT)
     counts.append("1 page")
     total = sum(int(c.split()[0]) for c in counts)
