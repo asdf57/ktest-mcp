@@ -133,7 +133,7 @@ class AuditedServer(MCPServer):
         try:
             if unknown:
                 raise ToolError(f"{name}: {len(unknown)} arguments that the tool does not have")
-            if self.rate_limit is not None:
+            if self.rate_limit is not None and name in self.params:  # an unknown name adds no window
                 self.rate_limit.count(name, time.monotonic())
             async with contextlib.AsyncExitStack() as stack:
                 for node in await self.lock_names(name, arguments):
@@ -158,8 +158,8 @@ class AuditedServer(MCPServer):
                 else ""
             )
             log.info(
-                "call %.60s %s unknown=%d%s profile=%s %s size=%d%s",
-                name,
+                "call %s %s unknown=%d%s profile=%s %s size=%d%s",
+                json.dumps(name)[:AUDIT_VALUE],  # JSON: a newline in the name cannot start a second log line
                 args,
                 len(unknown),
                 f" {json.dumps(unknown)[:AUDIT_VALUE]}" if unknown else "",

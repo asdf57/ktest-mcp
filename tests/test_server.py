@@ -13,7 +13,7 @@ from collections.abc import Generator, Iterable, Iterator
 from typing import Any
 from unittest import mock
 
-from _fake import SiteTestCase
+from _fake import PATH_PREFIX, SiteTestCase
 from ktest_api import Error, Event, FileContent, Items, Journal, JSONError, K8sNode, Limits, LogLine, Refused
 from ktest_api.concourse import Build
 from ktest_api.cri import Container
@@ -102,7 +102,7 @@ SUDO = ["sudo", "-n", "--"]
 JOURNAL = ["journalctl", "-o", "json", "--no-pager", "--output-fields=MESSAGE,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER"]
 CLOCK = [["date", "+%s.%N"], ["cat", "/proc/uptime"]]
 PS = ["ps", "-eo", "pid=,ppid=,etimes=,stat=,comm:15=,args="]
-READ_FILE = ["timeout", "-k", "2", "30.000", "head", "-c", "65537", "--"]
+READ_FILE = ["head", "-c", "65537", "--"]
 KERNEL_PROBLEMS = (
     "blocked for more than|hung_task|Out of memory|oom-kill|Killed process|Oops|BUG:|soft lockup|hard LOCKUP|"
     "Call Trace|segfault|I/O error|EXT4-fs error|XFS.*error|nf_conntrack: table full|NETDEV WATCHDOG"
@@ -116,7 +116,7 @@ UNIT_FIELDS = (
 # The exact commands of each read tool with BASE_ARGS on the fake site, as the node splits them.
 COMMANDS: dict[str, list[list[str]]] = {
     "nodes": [],
-    "node_journal": [SUDO + JOURNAL + ["-b", "0", "-n", "1000"]],
+    "node_journal": [SUDO + JOURNAL + ["--boot=0", "-n", "1000"]],
     "node_file": [["realpath", "-e", "--", "/etc/hosts"], READ_FILE + ["/etc/hosts"]],
     "node_processes": [PS],
     "node_packages": [
@@ -129,7 +129,7 @@ COMMANDS: dict[str, list[list[str]]] = {
     "node_kernel_cmdline": [["cat", "/proc/cmdline"]],
     "k8s_workloads": [],
     "node_kernel_problems": [
-        SUDO + JOURNAL + ["-b", "0", "-k", "--case-sensitive=true", "-g", KERNEL_PROBLEMS, "-n", "1000"]
+        SUDO + JOURNAL + ["--boot=0", "-k", "--case-sensitive=true", "-g", KERNEL_PROBLEMS, "-n", "1000"]
     ],
     "node_journal_boots": [SUDO + ["env", "TZ=UTC", "journalctl", "--list-boots", "--no-pager"]],
     "node_resources": [
@@ -569,12 +569,13 @@ class ReadOnlyWiredTest(SiteTestCase):
             ):
                 read.node_file("w1", path)
                 self.assertIn(["realpath", "-e", "--", path], self.node_commands())
-                self.assertTrue(any(c[-1] == path and c[:1] == ["timeout"] for c in self.node_commands()), real)
+                self.assertIn(READ_FILE + [real], self.node_commands())
 
     def test_a_blocking_file_ends_at_the_timeout(self) -> None:
-        with open_platform(self.options(), READ) as api:
-            with self.assertRaisesRegex(ToolError, "the end of the read of /var/log/fifo"):
-                ReadTools(api, READ).node_file("w1", "/var/log/fifo")
+        fast = dataclasses.replace(READ, limits=dataclasses.replace(READ.limits, max_seconds=1))
+        with open_platform(self.options(), fast) as api:
+            with self.assertRaisesRegex(ToolError, "timeout -k 2 1.000 head -c 65537 -- /var/log/fifo"):
+                ReadTools(api, fast).node_file("w1", "/var/log/fifo")
 
 
 def log(*texts: str, start: int = 0) -> Items[LogLine]:
@@ -862,7 +863,16 @@ class RateLimitTest(unittest.TestCase):
             call(server, "nodes", {})
         with self.assertLogs("ktest_mcp") as logs, self.assertRaisesRegex(ToolError, "rate limit: 1 calls per minute"):
             call(server, "nodes", {})
-        self.assertIn("call nodes {} unknown=0 profile=read error size=0", logs.output[-1])
+        self.assertIn('call "nodes" {} unknown=0 profile=read error size=0', logs.output[-1])
+
+    def test_an_unknown_tool_name_adds_no_window(self) -> None:
+        with self.assertLogs("ktest_mcp"):
+            server = build("read", dataclasses.replace(READ, rate_limit=1), no_nodes())
+        for i in range(50):
+            with self.assertLogs("ktest_mcp"), self.assertRaises(ToolError):
+                call(server, f"nosuch{i}", {})
+        assert isinstance(server, AuditedServer) and server.rate_limit is not None
+        self.assertEqual(server.rate_limit.calls, {})
 
     def test_each_profile_has_a_rate_limit(self) -> None:
         for name, profile in PROFILES.items():
@@ -1183,6 +1193,45 @@ class SiteToolTest(SiteTestCase):
             call(server, "node_interfaces", {"node": "w1"})
         self.assertIn("Traceback", "\n".join(logs.output))
 
+    def test_each_node_command_ends_on_the_node(self) -> None:
+        read = self.tools()
+        read.node_file("w1", "/etc/hosts")
+        read.node_journal("w1")
+        read.node_iptables_chains("w1")
+        prefix = PATH_PREFIX + "timeout -k 2 "
+        remotes = [r for r in self.raw_remotes() if r.startswith(PATH_PREFIX)]
+        self.assertTrue(remotes)
+        for remote in remotes:
+            self.assertTrue(remote.startswith(prefix), remote)
+            seconds, _, rest = remote.removeprefix(prefix).partition(" ")
+            self.assertLessEqual(float(seconds), 30.0, remote)
+            self.assertFalse(rest.startswith("timeout"), remote)  # one timeout, before sudo
+
+    def test_node_journal_refuses_a_unit_glob(self) -> None:
+        read = self.tools()
+        for units in (["*"], ["kube*"], ["kubelet.service", "a?"], ["[a-z]*"]):
+            with self.assertRaisesRegex(ToolError, "glob", msg=str(units)):
+                read.node_journal("w1", units=units)
+        self.assertEqual(self.remote_argv(), [])
+
+    def test_node_sysctls_obeys_the_file_paths(self) -> None:
+        read = self.tools()
+        self.assertEqual(read.node_sysctls("w1", ["net.ipv4.ip_forward"])["items"][0]["value"], "1")
+        sent = len(self.remote_argv())
+        for name in ("fs.binfmt_misc.status", "fs/binfmt_misc/register", "net.ipv4.tcp_fastopen_key", "user.x"):
+            with self.assertRaises(ToolError, msg=name) as caught:
+                read.node_sysctls("w1", ["net.ipv4.ip_forward", name])
+            self.assertIsInstance(caught.exception.__cause__, Refused)
+        self.assertEqual(len(self.remote_argv()), sent)
+
+    def test_a_nul_character_is_refused(self) -> None:
+        read = self.tools()
+        with self.assertRaisesRegex(ToolError, "NUL"):
+            read.node_journal("w1", match="a\x00b")
+        with self.assertRaisesRegex(ToolError, "NUL"):
+            read.node_file("w1", "/etc/hosts\x00x")
+        self.assertEqual(self.remote_argv(), [])
+
     def test_node_file_reads_without_sudo(self) -> None:
         read = self.tools()
         self.assertEqual(
@@ -1195,7 +1244,7 @@ class SiteToolTest(SiteTestCase):
         self.assertEqual((big["truncated"], len(big["text"])), (True, 65536))
         with self.assertRaisesRegex(ToolError, "w1: .*/var/log/root-only.*Permission denied"):
             read.node_file("w1", "/var/log/root-only")
-        self.assertTrue(all(argv[0] in ("realpath", "timeout", "test") for argv in self.remote_argv()))
+        self.assertTrue(all(argv[0] in ("realpath", "head") for argv in self.remote_argv()))
 
     def test_k8s_get_removes_the_values(self) -> None:
         read = self.tools()
@@ -1211,8 +1260,18 @@ class SiteToolTest(SiteTestCase):
             call(server, "node_file", {"node": "w1", "path": "/etc/hosts"})
         self.assertRegex(
             logs.output[-1],
-            r'call node_file \{"node": "w1", "path": "/etc/hosts"\} unknown=0 profile=read ok size=\d+',
+            r'call "node_file" \{"node": "w1", "path": "/etc/hosts"\} unknown=0 profile=read ok size=\d+',
         )
+
+    def test_a_newline_in_the_tool_name_cannot_forge_a_line(self) -> None:
+        with self.assertLogs("ktest_mcp"):
+            server = build("read", PROFILES["read"], self.t)
+        forged = 'nodes {} unknown=0 profile=read ok size=1\ncall node_run {"cmd": "id"}'
+        with self.assertLogs("ktest_mcp") as logs, self.assertRaises(ToolError):
+            call(server, forged, {})
+        self.assertEqual(len(logs.records), 1)
+        self.assertNotIn("\n", logs.records[-1].getMessage())
+        self.assertTrue(logs.records[-1].getMessage().startswith('call "nodes {} unknown=0'))
 
     def test_a_long_value_cannot_hide_the_other_arguments(self) -> None:
         with self.assertLogs("ktest_mcp"):

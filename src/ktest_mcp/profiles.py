@@ -67,11 +67,11 @@ class Profile:
     rate_limit: int | None  # the most calls of each tool in each minute; None: no limit
 
 
-# node_file reads only a path that matches one of these patterns (fnmatch: "*" also matches "/"). ktest-api
-# checks the path and its real path (realpath): a symlink must also lead to a path that matches. Thus
-# /sys/class/net/<if>/device/config (a symlink to a PCI device under /sys/devices/pci*) is refused. The
-# list is narrow: some reads under /proc and /sys have side effects (an automount, a new device), and
-# some files hold keys (/proc/sys/net/ipv4/tcp_fastopen_key).
+# node_file and node_sysctls read only a path that matches one of these patterns (fnmatch: "*" also
+# matches "/"). ktest-api checks the path and its real path (realpath): a symlink must also lead to a
+# path that matches. Thus /sys/class/net/<if>/device/config (a symlink to a PCI device under
+# /sys/devices/pci*) is refused. The list is narrow: some reads under /proc and /sys have side effects
+# (an automount, a new device), and some files hold keys (/proc/sys/net/ipv4/tcp_fastopen_key).
 ALLOWED_FILE_PATHS = (
     "/etc/os-release",
     "/usr/lib/os-release",  # the real path of /etc/os-release on Debian
@@ -89,12 +89,19 @@ ALLOWED_FILE_PATHS = (
     "/proc/loadavg",
     "/proc/cpuinfo",
     "/proc/pressure/*",  # node_resources
-    "/proc/sys/net/ipv4/ip_*",
-    "/proc/sys/net/ipv4/conf/*",
-    "/proc/sys/net/ipv6/conf/*",
-    "/proc/sys/net/core/*",
-    "/proc/sys/net/netfilter/*",
-    "/proc/sys/net/bridge/*",
+    # The sysctls: node_file and node_sysctls. Two files are not allowed:
+    # - net/ipv4/tcp_fastopen_key holds a key. An SSH user root can read it.
+    # - fs/binfmt_misc is an automount: a read mounts it. In /proc/sys/fs, only binfmt_misc starts with "b".
+    "/proc/sys/net/[!i]*",  # bridge, core, netfilter, unix: each entry other than ipv4 and ipv6
+    "/proc/sys/net/ipv6/*",
+    "/proc/sys/net/ipv4/[!t]*",  # conf, neigh, route, ip_forward, ...: each entry other than tcp_*
+    "/proc/sys/net/ipv4/tcp_[!f]*",
+    "/proc/sys/net/ipv4/tcp_f[!a]*",  # tcp_fin_timeout, tcp_frto, tcp_fwmark_accept
+    "/proc/sys/net/ipv4/tcp_fastopen",
+    "/proc/sys/net/ipv4/tcp_fastopen_blackhole_timeout_sec",
+    "/proc/sys/kernel/*",
+    "/proc/sys/vm/*",
+    "/proc/sys/fs/[!b]*",
     "/sys/class/net/*",
     "/sys/devices/virtual/net/*",  # the real path of a virtual interface (veth, bridge, vxlan)
     "/sys/devices/pci*/net/*",  # the real path of a physical interface; the PCI files (config, rom) are not under net/

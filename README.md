@@ -102,8 +102,8 @@ The Host and Origin checks:
 The server writes one log line to stderr for each call of a tool.
 The line has:
 
-- the tool,
-- the arguments, each value cut to 60 characters,
+- the tool name, as a JSON string cut to 60 characters (a newline in a name cannot start a second line),
+- the arguments as JSON, each value cut to 60 characters,
 - the count and the names of the unknown arguments, as JSON, cut to 60 characters (never their values),
 - the profile,
 - `ok` or `error`,
@@ -182,7 +182,9 @@ It allows two proxy requests of the kubelet of a node:
 ### The allowed file paths
 
 `node_file` reads only a path that matches one of these patterns.
+`node_sysctls` reads only a sysctl whose file under `/proc/sys` matches.
 The patterns are fnmatch patterns: `*` also matches `/`.
+`[!x]` matches one character that is not `x`.
 
 ```
 /etc/os-release
@@ -201,12 +203,16 @@ The patterns are fnmatch patterns: `*` also matches `/`.
 /proc/loadavg
 /proc/cpuinfo
 /proc/pressure/*
-/proc/sys/net/ipv4/ip_*
-/proc/sys/net/ipv4/conf/*
-/proc/sys/net/ipv6/conf/*
-/proc/sys/net/core/*
-/proc/sys/net/netfilter/*
-/proc/sys/net/bridge/*
+/proc/sys/net/[!i]*
+/proc/sys/net/ipv6/*
+/proc/sys/net/ipv4/[!t]*
+/proc/sys/net/ipv4/tcp_[!f]*
+/proc/sys/net/ipv4/tcp_f[!a]*
+/proc/sys/net/ipv4/tcp_fastopen
+/proc/sys/net/ipv4/tcp_fastopen_blackhole_timeout_sec
+/proc/sys/kernel/*
+/proc/sys/vm/*
+/proc/sys/fs/[!b]*
 /sys/class/net/*
 /sys/devices/virtual/net/*
 /sys/devices/pci*/net/*
@@ -221,6 +227,12 @@ Some entries are the real paths of other entries:
 - `/sys/devices/virtual/net/*` holds the real path of a virtual interface (veth, bridge, vxlan).
 - `/sys/devices/pci*/net/*` holds the real path of a physical interface.
   The PCI files of the device (`config`, `rom`) are not under `net/`.
+
+The sysctl patterns leave out two files:
+
+- `net/ipv4/tcp_fastopen_key` holds a key. An SSH user root can read it.
+- `fs/binfmt_misc` is an automount. A read mounts it.
+  In `/proc/sys/fs`, only `binfmt_misc` starts with `b`.
 
 ### The certificate paths
 
@@ -339,6 +351,9 @@ The other tools give small answers. They have no size argument.
 `text_arg_chars` bounds each free-text argument: `match` of `node_journal`, `k8s_logs`, `node_container_logs` and
 `ci_build_log` and `node_link_stats`, and `name` of `node_processes`, `node_images` and `node_modules`.
 A longer value is an error.
+A free-text argument with a NUL character is also an error.
+
+`units` of `node_journal` takes exact unit names. A glob (`*`, `?`, `[`) is an error.
 
 ### The rate limit
 
@@ -878,9 +893,20 @@ See [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.m
 - ktest-api resolves the path with `realpath -e -- <path>`. The real path must also match a pattern.
 - Thus `/sys/class/net/eth0/device/config` (a symlink to a PCI device) is refused.
 - The list is narrow: some reads under `/proc` and `/sys` have side effects (an automount, a new device).
-- The read is `timeout -k 2 <max_seconds> head -c <file_bytes + 1> -- <path>`.
+- ktest-api reads the real path. Thus a change of a symlink after the check has no effect.
+- The read is `timeout -k 2 <max_seconds> head -c <file_bytes + 1> -- <real path>`.
 - `node_file` gives no timeout. ktest-api uses the smaller of its default (60 s) and `max_seconds` (30 s in `read`).
 - Thus the node ends a read that blocks (a FIFO).
+
+### Each node command ends on the node
+
+The profiles set `max_seconds` (30 s).
+Thus ktest-api puts `timeout -k 2 <seconds>` before each node command, and before `sudo`.
+
+- The node ends the command at `max_seconds`, also when the local ssh client stops.
+- sudo sends the SIGTERM of `timeout` on to its command.
+- A command under sudo that ignores SIGTERM continues: sudo cannot send SIGKILL on.
+  The commands of the tools do not ignore SIGTERM.
 - The permissions of the SSH user are the other limit.
 
 ### Removed values
@@ -922,6 +948,11 @@ It removes nothing in these answers:
 - the kernel command line (`node_kernel_cmdline`),
 - the command line of an apt run (`node_apt_history`).
 
+In Kubernetes objects, it removes only the values in [Removed values](#removed-values). It does not remove:
+
+- an annotation other than `kubectl.kubernetes.io/last-applied-configuration`,
+- the source fields of a PersistentVolume, for example `csi.volumeAttributes` and `flexVolume.options`.
+
 A secret in this data goes to the agent.
 Thus the allowed file paths are narrow, and the agent sees only what the SSH user can read.
 
@@ -961,6 +992,12 @@ For an API list, the API sends a `continue` token.
 - The server refuses an argument that a tool does not have, before the call.
 - The server cuts each value in the log line, not the whole line.
 - Thus a long value cannot hide the other arguments.
+- The tool name and the values are JSON. Thus a newline cannot start a second log line.
+
+### The rate limit counts only tools
+
+The server counts a call only for a tool of the profile.
+Thus a call with an unknown tool name adds no entry to the table of the rate limit.
 
 ### Only the public API
 

@@ -125,9 +125,11 @@ def literal(text: str | None, chars: int, name: str) -> str | None:
         The text as it is, or None for None.
 
     Raises:
-        ToolError: the text is longer than chars."""
+        ToolError: the text is longer than chars, or it has a NUL character."""
     if text is not None and len(text) > chars:
         raise ToolError(f"{name} must have at most {chars} characters")
+    if text is not None and "\x00" in text:
+        raise ToolError(f"{name} must not have a NUL character")
     return text
 
 
@@ -284,13 +286,13 @@ class ReadTools:
         kernel: bool = False,
         tail: int | None = None,
     ) -> dict[str, Any]:
-        """The journal entries of a node. boot: 0 is the current boot, -1 the previous, null all boots.
-        since/until: a journalctl time ("-10m", "2026-12-15 10:00:00"). match: only the entries whose
-        message contains this text (plain text, case-sensitive, at most the text_arg_chars of the profile).
-        priority: for example "err" or "0..3". kernel=true gives the kernel messages (as dmesg). t is the seconds
-        since the boot. tail: the node sends only the newest `tail` entries that match. Bound: the
-        journal_entries of the profile; a larger value or no value gives it. Older entries are expected:
-        use since/until for an earlier time.
+        """The journal entries of a node. units: exact unit names, no globs. boot: 0 is the current boot,
+        -1 the previous, null all boots. since/until: a journalctl time ("-10m", "2026-12-15 10:00:00").
+        match: only the entries whose message contains this text (plain text, case-sensitive, at most the
+        text_arg_chars of the profile). priority: for example "err" or "0..3". kernel=true gives the kernel
+        messages (as dmesg). t is the seconds since the boot. tail: the node sends only the newest `tail`
+        entries that match. Bound: the journal_entries of the profile; a larger value or no value gives it.
+        Older entries are expected: use since/until for an earlier time.
         Filters: units, match, boot, since, until, priority, kernel, tail.
 
         Returns:
@@ -298,10 +300,11 @@ class ReadTools:
             are empty if nothing matches or the boot is not in the journal.
 
         Raises:
-            ToolError: the node is not in the site; match has a wrong length; tail is less than 1; a unit,
-                a priority or a time has a wrong form. A failure of ktest-api (SSH, a command, the API, the time)
-                also gives a ToolError with its message."""
+            ToolError: the node is not in the site; match has a wrong length; tail is less than 1; a unit
+                is a glob (it has *, ? or [); a unit, a priority or a time has a wrong form. A failure of
+                ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
         check_match(match, self.profile.bounds.text_arg_chars)
+        exact_units(units or [])
         size = bound(tail, self.profile.bounds.journal_entries, "tail")
         j = ask(
             self._node(node).journal.entries,
@@ -647,7 +650,8 @@ class ReadTools:
         """The values of sysctls of a node (the host network namespace), as `sysctl -n` shows them. A name is
         "net.ipv4.ip_forward", or "net/ipv4/conf/eth0.100/rp_filter" for an interface name with a dot. At most
         the sysctl_names of the profile. The tool reads as the SSH user: a sysctl that only root can read is
-        an error.
+        an error. The file of each name under /proc/sys must match an allowed path of the profile (net, kernel,
+        vm, and fs without fs.binfmt_misc).
 
         Returns:
             items: the name and the value of each name, in the order of names. value is null if the kernel has
@@ -655,7 +659,8 @@ class ReadTools:
 
         Raises:
             ToolError: the node is not in the site; there are no names or too many; a name has a wrong form;
-                the node refuses a read (a sysctl that only root can read), or a name is a group of sysctls.
+                the profile refuses the file of a name; the node refuses a read (a sysctl that only root can
+                read), or a name is a group of sysctls.
                 A failure of ktest-api (SSH, a command, the time) also gives a ToolError with its message."""
         most = self.profile.bounds.sysctl_names
         if not 1 <= len(names) <= most:
@@ -1300,13 +1305,26 @@ class LogQuery:
     max_bytes: int  # the bytes that the source sends: log_bytes, or log_scan_bytes for a scan
 
 
+def exact_units(units: list[str]) -> None:
+    """Check the units of node_journal: each is one exact unit name, not a glob. A glob ("*") selects the
+    journal of each unit. Returns nothing.
+
+    Raises:
+        ToolError: a unit has "*", "?", "[" or "]"."""
+    for unit in units:
+        if any(c in unit for c in "*?[]"):
+            raise ToolError(f"units: {unit[:60]!r} is a glob: give an exact unit name")
+
+
 def check_match(match: str | None, chars: int) -> None:
     """Check the argument match of a tool: 1 to `chars` characters. Returns nothing.
 
     Raises:
-        ToolError: match is empty or longer than chars."""
+        ToolError: match is empty or longer than chars, or it has a NUL character."""
     if match is not None and not 1 <= len(match) <= chars:
         raise ToolError(f"match must have 1 to {chars} characters")
+    if match is not None and "\x00" in match:
+        raise ToolError("match must not have a NUL character")
 
 
 def rfc3339(text: str, name: str) -> datetime.datetime:

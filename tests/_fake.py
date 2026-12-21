@@ -6,7 +6,8 @@ The fake ssh runs nothing. It records the remote command, and gives an empty out
 It answers some reads:
 - `realpath -e -- <path>`: the path, a missing file, or a symlink (to a PCI device, or to a dated kubelet
   certificate).
-- `timeout ... head -c N -- <path>`: the text of the file, a refusal, a missing file, or a FIFO that blocks.
+- `head -c N -- <path>`: the text of the file, a refusal, a missing file, or a FIFO that blocks until the
+  end of `timeout`.
 - two /proc files, the clock (date and /proc/uptime), `ip -j -d addr show` (eth0), and openssl (no
   certificate).
 - the commands of node.facts() (timesyncd does not run), and the commands of a probe from the pod env/p:
@@ -168,10 +169,11 @@ words = shlex.split(remote)
 PREFIX = ["env", "-u", "LC_ALL", "LC_MESSAGES=C", "PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin"]
 if words[: len(PREFIX)] == PREFIX:
     words = words[len(PREFIX) :]  # the start of each command of ktest-api
+END = None  # the seconds of `timeout -k 2 <seconds>`: Limits.max_seconds or the timeout of node.file()
+if words[:3] == ["timeout", "-k", "2"]:
+    END, words = float(words[3]), words[4:]
 if words[:3] == ["sudo", "-n", "--"]:
     words = words[3:]
-if words[:1] == ["timeout"]:
-    words = words[4:]  # timeout -k 2 <seconds> <command>
 if words[:1] == ["nsenter"]:
     words = words[words.index("--") + 1 :]  # nsenter --net=/proc/<pid>/ns/net -- <command>
 GREP = (
@@ -298,6 +300,8 @@ elif words[:2] == ["head", "-c"]:
         print(f"head: cannot open '{path}' for reading: No such file or directory", file=sys.stderr)
         sys.exit(1)
     elif path == "/var/log/fifo":
+        import time
+        time.sleep(END or 0)
         sys.exit(124)  # timeout ends the read of a FIFO
     else:
         print(f"the text of {path}", end="")
@@ -380,10 +384,12 @@ class _Server(http.server.ThreadingHTTPServer):
 
 def split_remote(remote: str) -> list[str]:
     """The words of a remote command, as the shell of the node splits them, without the start of each
-    command of ktest-api (PATH_PREFIX: the PATH and the language of the messages)."""
+    command of ktest-api: PATH_PREFIX (the PATH and the language of the messages), and `timeout -k 2
+    <seconds>` (Limits.max_seconds). The test test_each_node_command_ends_on_the_node checks the timeout."""
     words = shlex.split(remote)
     prefix = shlex.split(PATH_PREFIX)
-    return words[len(prefix) :] if words[: len(prefix)] == prefix else words
+    words = words[len(prefix) :] if words[: len(prefix)] == prefix else words
+    return words[4:] if words[:3] == ["timeout", "-k", "2"] else words
 
 
 def command_of(remote: str) -> str | list[str]:
@@ -448,6 +454,10 @@ class SiteTestCase(unittest.TestCase):
 
     def commands(self) -> list[str | list[str]]:
         return [command_of(json.loads(line)) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def raw_remotes(self) -> list[str]:
+        """The remote commands that reached ssh, as ssh sent them."""
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
 
     def remote_argv(self) -> list[list[str]]:
         """The remote commands that reached ssh, each split as the shell of the node splits it: with the
