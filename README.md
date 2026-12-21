@@ -155,7 +155,6 @@ The two profiles have the same limits and the same bounds.
 | `bounds.log_lines` | 200 | 200 |
 | `bounds.log_bytes` | 1 MiB | 1 MiB |
 | `bounds.ci_log_bytes` | 200 MB (200000000) | 200 MB (200000000) |
-| `bounds.iptables_rules` | 500 | 500 |
 | `bounds.text_arg_chars` | 200 | 200 |
 
 With `read_only`, each write action of ktest-api raises `Refused` before anything goes out.
@@ -272,7 +271,6 @@ The tools give the bound to ktest-api as a size parameter, so less data comes fr
 | `node_resources` | - | `file_bytes` (each file) | - |
 | `node_container_logs` | `tail` | `log_lines`, and `log_bytes` for the bytes | `container` |
 | `node_containers` | - | - | `state`, `pod`, `name` |
-| `node_iptables` | `limit` | `iptables_rules` | `table`, `chain` |
 | `k8s_list` | `limit` | `list_items` | `kind`, `namespace`, `all_namespaces`, `label_selector`, `field_selector` |
 | `k8s_events` | `limit` | `list_items` | `namespace`, `object_name`, `warnings_only` |
 | `k8s_nodes` | `limit` | `list_items` | - |
@@ -491,11 +489,13 @@ The profile `diagnose` has the read tools and the probe tools.
 - `node_devices`: the NICs: the devices behind the interfaces, their drivers and their firmware (ethtool -i).
 - `node_interfaces`: the network interfaces.
 - `node_link`: one network interface, with its VXLAN settings (the VNI, the port, the local address, the underlay device).
-- `node_routes`: the IPv4 routes of the main table, and the policy rules.
+- `node_routes`: the IPv4 routes of the main table.
+- `node_route_rules`: the routing policy rules (ip rule).
 - `node_sockets`: the listening TCP and UDP sockets, with their processes.
 - `node_neighbors`: the neighbor table (ARP and NDP).
 - `node_fdb`: the FDB of a bridge or a vxlan interface. For Flannel: the remote node of each VTEP MAC.
-- `node_iptables`: the iptables rules.
+- `node_iptables_chains`: the iptables chains of a table, and the number of rules of each chain.
+- `node_iptables`: the rules of one iptables chain.
 - `node_containers`: the containers of the container runtime.
 - `node_container_logs`: the log of a container from the container runtime (crictl), also when the API server is down.
 
@@ -708,9 +708,8 @@ Thus these answers have the field `truncated`:
 - `k8s_list`, `k8s_events`, `k8s_nodes`, `k8s_pods`: the API has more objects than `limit`.
 - `k8s_logs`, `node_container_logs`: the log is longer than `bounds.log_bytes`.
 - `node_file`: the file is longer than `bounds.file_bytes`.
-- `node_iptables` with `chain`: the chain has more than `limit` rules.
-- `ci_build_log`: the build log is longer than `bounds.ci_log_bytes`.
-  The lines are then the end of the part that the tool read, not the end of the build.
+- `ci_build_log`: the build log is longer than `bounds.ci_log_bytes`, or the selected lines are longer than
+  `bounds.log_bytes`. The lines are then not the end of the build.
 
 `node_journal` and `node_kernel_problems` have no `truncated`: their size argument is `tail`.
 

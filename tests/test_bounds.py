@@ -126,14 +126,12 @@ class HugeArgumentTest(SiteTestCase):
 
     def test_a_huge_argument_gets_the_bound_in_the_tool(self) -> None:
         api = mock.Mock()
-        api.node.return_value.netns.iptables.return_value = {"INPUT": [f"-j r{i}" for i in range(600)]}
-        found = ReadTools(api, READ).node_iptables("n1", chain="INPUT", limit=HUGE)
-        self.assertEqual((len(found["rules"]), found["truncated"]), (READ.bounds.iptables_rules, True))
         ci = mock.Mock()
         ci.build_log_lines.return_value.__iter__ = lambda _: iter([f"line {i}" for i in range(500)])
         ci.build_log_lines.return_value.truncated = False
         out = ReadTools(api, READ, ci=ci).ci_build_log("p", "j", build_number=1, tail=HUGE)
-        self.assertEqual(len(out["log"].splitlines()), READ.bounds.log_lines)
+        assert out is not None
+        self.assertEqual((len(out["text"].splitlines()), out["tail"]), (READ.bounds.log_lines, READ.bounds.log_lines))
         self.assertEqual(ci.build_log_lines.call_args.kwargs["max_bytes"], READ.bounds.ci_log_bytes)
 
 

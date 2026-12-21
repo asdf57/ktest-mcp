@@ -43,7 +43,6 @@ class Bounds:
     log_lines: int  # k8s_logs, node_container_logs, ci_build_log: the lines (tail)
     log_bytes: int  # k8s_logs, node_container_logs: the bytes (max_bytes)
     ci_log_bytes: int  # ci_build_log: the bytes of a build log that the tool reads (max_bytes)
-    iptables_rules: int  # node_iptables: the first rules of a chain (limit)
     text_arg_chars: int  # each free-text argument (node_journal text, node_processes name): the most characters
 
 
@@ -129,7 +128,6 @@ PROFILES: dict[str, Profile] = {
             log_lines=200,
             log_bytes=1 << 20,
             ci_log_bytes=200_000_000,
-            iptables_rules=500,
             text_arg_chars=200,
         ),
     ),
@@ -150,7 +148,6 @@ PROFILES: dict[str, Profile] = {
             log_lines=200,
             log_bytes=1 << 20,
             ci_log_bytes=200_000_000,
-            iptables_rules=500,
             text_arg_chars=200,
         ),
     ),

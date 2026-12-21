@@ -86,9 +86,12 @@ def redact(obj: dict[str, Any]) -> dict[str, Any]:
         Nothing."""
     found = copy.deepcopy(obj)
     remove_values(found)
-    annotations = (found.get("metadata") or {}).get("annotations")
-    if isinstance(annotations, dict):
-        annotations.pop(LAST_APPLIED, None)
+    metadata = found.get("metadata")
+    if isinstance(metadata, dict):
+        metadata.pop("managedFields", None)
+        annotations = metadata.get("annotations")
+        if isinstance(annotations, dict):
+            annotations.pop(LAST_APPLIED, None)
     for key in KEYS_ONLY.get(str(found.get("kind")), ()):
         if isinstance(found.get(key), dict):
             found[key] = {"keys": sorted(found[key])}

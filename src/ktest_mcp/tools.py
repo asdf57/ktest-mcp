@@ -166,19 +166,21 @@ class ReadTools:
             raise ToolError(f"no node {name!r}; nodes: {[n.name for n in self.api.nodes]}")
         return node
 
-    def nodes(self) -> list[dict[str, Any]]:
+    def nodes(self) -> dict[str, Any]:
         """The nodes of the site: the name to give the other tools, the address, the inventory groups,
         and if the node is in the cluster.
 
         Returns:
-            One row for each node of the inventory.
+            items: one row for each node of the inventory.
 
         Raises:
             Nothing."""
-        return [
-            {"name": n.name, "address": n.address, "groups": n.inventory.groups, "in_cluster": n.in_cluster}
-            for n in self.api.nodes
-        ]
+        return {
+            "items": [
+                {"name": n.name, "address": n.address, "groups": n.inventory.groups, "in_cluster": n.in_cluster}
+                for n in self.api.nodes
+            ]
+        }
 
     def node_journal(
         self,
@@ -201,8 +203,8 @@ class ReadTools:
         use since/until for an earlier time.
 
         Returns:
-            entries: the entries that the node sent, oldest first. They are empty if nothing matches or the
-            boot is not in the journal.
+            tail: the tail that the tool applied. items: the entries that the node sent, oldest first. They
+            are empty if nothing matches or the boot is not in the journal.
 
         Raises:
             ToolError: the node is not in the site; text has a wrong length; tail is less than 1; a unit,
@@ -223,9 +225,9 @@ class ReadTools:
             kernel=kernel,
             tail=size,
         )
-        return {"entries": as_dicts(j.entries)}
+        return {"tail": size, "items": as_dicts(j.entries)}
 
-    def node_file(self, node: str, path: str) -> dict[str, Any]:
+    def node_file(self, node: str, path: str) -> dict[str, Any] | None:
         """The content of a file on a node. A sysctl is also a file.
         - The path must be absolute and match an allowed path of the profile (for example /etc/hosts,
           /var/log/*, /proc/sys/net/ipv4/ip_forward, /sys/class/net/*). The real path of a symlink must also match.
@@ -234,7 +236,7 @@ class ReadTools:
         - A read that does not end in the max_seconds of the profile (a FIFO) fails.
 
         Returns:
-            exists=false if the file does not exist. Else exists=true, truncated and the content.
+            null if the file does not exist. Else truncated and text: the content.
 
         Raises:
             ToolError: the node is not in the site; the profile refuses the path or its real path; the node
@@ -242,16 +244,16 @@ class ReadTools:
                 of ktest-api (SSH, the time) also gives a ToolError with its message."""
         found = ask(self._node(node).file, path, max_bytes=self.profile.bounds.file_bytes)
         if found is None:
-            return {"exists": False}
-        return {"exists": True, "truncated": found.truncated, "content": found.text}
+            return None
+        return {"truncated": found.truncated, "text": found.text}
 
-    def node_processes(self, node: str, name: str = "") -> list[dict[str, Any]]:
+    def node_processes(self, node: str, name: str = "") -> dict[str, Any]:
         """The processes on a node whose command name contains name (literal; empty: all). Each has
         its state as the STAT column of ps (R, S, D, Z, ...), its age in seconds and its command line. The
         command line is not redacted: it can hold a secret that a program got as an argument.
 
         Returns:
-            The processes. The list is empty if no process matches.
+            items: the processes. They are empty if no process matches.
 
         Raises:
             ToolError: the node is not in the site; name is longer than the text_arg_chars of the profile. A
@@ -259,19 +261,19 @@ class ReadTools:
         chars = self.profile.bounds.text_arg_chars
         if len(name) > chars:
             raise ToolError(f"name must have at most {chars} characters")
-        return as_dicts(ask(self._node(node).processes, re.escape(name)))
+        return {"items": as_dicts(ask(self._node(node).processes, re.escape(name)))}
 
-    def node_packages(self, node: str, pattern: str = "*") -> list[dict[str, Any]]:
+    def node_packages(self, node: str, pattern: str = "*") -> dict[str, Any]:
         """The dpkg packages on a node whose names match pattern: a package name with the glob
         characters *, ? and [...], for example "kube*".
 
         Returns:
-            The packages. The list is empty if none matches.
+            items: the packages. They are empty if none matches.
 
         Raises:
             ToolError: the node is not in the site; the pattern has a wrong form. A failure of ktest-api (SSH,
                 a command, the API, the time) also gives a ToolError with its message."""
-        return as_dicts(ask(self._node(node).dpkg.packages, pattern))
+        return {"items": as_dicts(ask(self._node(node).dpkg.packages, pattern))}
 
     def node_kernel_problems(self, node: str, boot: int | None = 0, tail: int | None = None) -> dict[str, Any]:
         """A short form for common kernel problems: hung tasks, OOM kills, Oops and BUG, lockups,
@@ -281,27 +283,28 @@ class ReadTools:
         journal_entries of the profile; a larger value or no value gives it.
 
         Returns:
-            entries: the entries that the node sent, oldest first. They are empty if there is no problem.
+            tail: the tail that the tool applied. items: the entries that the node sent, oldest first. They are
+            empty if there is no problem.
 
         Raises:
             ToolError: the node is not in the site; tail is less than 1. A failure of ktest-api (SSH, a
                 command, the API, the time) also gives a ToolError with its message."""
         size = bound(tail, self.profile.bounds.journal_entries, "tail")
         j = ask(self._node(node).journal.kernel_problems, boot=boot, tail=size)
-        return {"entries": as_dicts(j.entries)}
+        return {"tail": size, "items": as_dicts(j.entries)}
 
-    def node_journal_boots(self, node: str) -> list[dict[str, Any]]:
+    def node_journal_boots(self, node: str) -> dict[str, Any]:
         """The boots in the journal of a node, oldest first. index is the boot for node_journal. The
         times of the first and last entry are Unix seconds; the last entry before a crash is the last
         sign of life.
 
         Returns:
-            The boots.
+            items: the boots.
 
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        return as_dicts(ask(self._node(node).journal.boots))
+        return {"items": as_dicts(ask(self._node(node).journal.boots))}
 
     def node_resources(self, node: str) -> dict[str, Any]:
         """The memory (in MiB), the load average and the pressure (PSI) of a node. The pressure is the
@@ -327,30 +330,32 @@ class ReadTools:
             "pressure": {x: file_text(n, f"/proc/pressure/{x}", size) for x in PRESSURE},
         }
 
-    def node_filesystems(self, node: str, pseudo: bool = False) -> list[dict[str, Any]]:
+    def node_filesystems(self, node: str, pseudo: bool = False) -> dict[str, Any]:
         """The mounted filesystems of a node with their size, use and inodes, in bytes. By default it leaves
         out tmpfs, overlay and the other filesystems that use no disk. pseudo=true keeps them.
 
         Returns:
-            One row for each mount, with used_percent (0 if the size is 0).
+            items: one row for each mount, with used_percent (0 if the size is 0).
 
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
         found = ask(self._node(node).filesystems)
-        return [
-            dict(plain(f), used_percent=round(100 * f.used / f.size) if f.size else 0)
-            for f in found
-            if pseudo or f.kind not in PSEUDO_FILESYSTEMS
-        ]
+        return {
+            "items": [
+                dict(plain(f), used_percent=round(100 * f.used / f.size) if f.size else 0)
+                for f in found
+                if pseudo or f.kind not in PSEUDO_FILESYSTEMS
+            ]
+        }
 
-    def node_certificates(self, node: str) -> list[dict[str, Any]]:
+    def node_certificates(self, node: str) -> dict[str, Any]:
         """The Kubernetes certificates of a node (the exact paths of allowed_certificate_paths in the profile) with
         their end date and the days that are left. A path that does not exist on the node is not in the list. A
         pattern (with "*", "?" or "[") is not read: it only allows a real path.
 
         Returns:
-            The certificates. The list is empty if the node has none of the paths.
+            items: the certificates. They are empty if the node has none of the paths.
 
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
@@ -364,67 +369,62 @@ class ReadTools:
             cert = ask(n.certificate, path)
             if cert is not None:
                 found.append(dict(plain(cert), days_left=int((cert.not_after - now) / 86400)))
-        return found
+        return {"items": found}
 
-    def node_iptables(
-        self, node: str, table: Table = "filter", chain: str | None = None, limit: int | None = None
-    ) -> dict[str, Any]:
-        """The IPv4 iptables rules of a node. table: filter, nat, mangle, raw or security. Without chain: each chain
-        and its number of rules. With chain: the first `limit` rules of that chain. Bound: the iptables_rules
-        of the profile; a larger value or no value gives it.
+    def node_iptables_chains(self, node: str, table: Table = "filter") -> dict[str, Any]:
+        """The IPv4 iptables chains of a table of a node, and the number of rules of each chain. table: filter,
+        nat, mangle, raw or security. node_iptables gives the rules of one chain.
 
         Returns:
-            Without chain: the count of rules and the count for each chain. With chain: rules_total,
-            truncated (true if the chain has more than `limit` rules) and the first `limit` rules.
+            table, and items: the chain and its rule_count, in the order of iptables-save.
 
         Raises:
-            ToolError: the node is not in the site; limit is less than 1; the table has no such chain. A
-                failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
-        size = bound(limit, self.profile.bounds.iptables_rules, "limit")
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
         chains = ask(self._node(node).netns.iptables, table)
-        if chain is None:
-            return {
-                "table": table,
-                "rules": sum(map(len, chains.values())),
-                "chains": {c: len(r) for c, r in chains.items()},
-            }
+        return {"table": table, "items": [{"chain": c, "rule_count": len(r)} for c, r in chains.items()]}
+
+    def node_iptables(self, node: str, chain: str, table: Table = "filter") -> dict[str, Any] | None:
+        """The IPv4 iptables rules of one chain of a table of a node, in the form of iptables-save. table:
+        filter, nat, mangle, raw or security. node_iptables_chains gives the chains.
+
+        Returns:
+            table, chain, and items: the rules. null if the table has no such chain.
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
+        chains = ask(self._node(node).netns.iptables, table)
         if chain not in chains:
-            raise ToolError(f"{node}: table {table} has no chain {chain}")
-        rules = chains[chain]
-        return {
-            "table": table,
-            "chain": chain,
-            "rules_total": len(rules),
-            "truncated": len(rules) > size,
-            "rules": rules[:size],
-        }
+            return None
+        return {"table": table, "chain": chain, "items": chains[chain]}
 
     def node_containers(
         self, node: str, state: str | None = None, pod: str | None = None, name: str | None = None
-    ) -> list[dict[str, Any]]:
+    ) -> dict[str, Any]:
         """The containers of the container runtime on a node, also the exited ones, oldest first. The filters:
         state (created, running, exited or unknown), pod (the exact name of the pod) and name (the exact name
         of the container in its pod). It works also when the API server is down.
 
         Returns:
-            The containers. The list is empty if none matches.
+            items: the containers. They are empty if none matches.
 
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
         found = ask(self._node(node).cri.containers, state=state)
-        return as_dicts([c for c in found if pod in (None, c.pod_name) and name in (None, c.name)])
+        return {"items": as_dicts([c for c in found if pod in (None, c.pod_name) and name in (None, c.name)])}
 
-    def node_interfaces(self, node: str) -> list[dict[str, Any]]:
+    def node_interfaces(self, node: str) -> dict[str, Any]:
         """The network interfaces of a node: the name, the kind, the MTU, up or down, the addresses.
 
         Returns:
-            The interfaces.
+            items: the interfaces.
 
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        return as_dicts(ask(self._node(node).netns.interfaces))
+        return {"items": as_dicts(ask(self._node(node).netns.interfaces))}
 
     def node_link(self, node: str, interface: str) -> dict[str, Any] | None:
         """One network interface of a node: the kind, the MTU, up or down, the addresses and the MAC. A vxlan
@@ -440,63 +440,71 @@ class ReadTools:
         found = ask(self._node(node).netns.interface, interface)
         return plain(found) if found is not None else None
 
-    def node_fdb(self, node: str, interface: str) -> list[dict[str, Any]] | None:
+    def node_fdb(self, node: str, interface: str) -> dict[str, Any] | None:
         """The forwarding database (FDB) of a bridge or a vxlan interface of a node: the MAC, the remote
         tunnel address (destination) of a vxlan entry, the VLAN, the bridge (master), the state and the
         flags. For Flannel, flannel.1 has one entry for each remote node. bridge runs as the SSH user.
 
         Returns:
-            The entries, or null if the node has no interface with this name.
+            items: the entries. null if the node has no interface with this name.
 
         Raises:
             ToolError: the node is not in the site; the interface name has a wrong form. A failure of
                 ktest-api (SSH, a command, the API, the time) also gives a ToolError with its message."""
         found = ask(self._node(node).netns.fdb, interface)
-        return as_dicts(found) if found is not None else None
+        return {"items": as_dicts(found)} if found is not None else None
 
-    def node_neighbors(self, node: str, interface: str | None = None) -> list[dict[str, Any]]:
+    def node_neighbors(self, node: str, interface: str | None = None) -> dict[str, Any]:
         """The neighbor table of a node (ARP and NDP): the IP address, the interface, the MAC, the states
         and if the neighbor is a router. interface: only the entries of that interface.
 
         Returns:
-            The entries. The list is empty if none matches.
+            items: the entries. They are empty if none matches.
 
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
         found = ask(self._node(node).netns.neighbors)
-        return as_dicts([n for n in found if interface in (None, n.device)])
+        return {"items": as_dicts([n for n in found if interface in (None, n.device)])}
 
-    def node_sockets(self, node: str) -> list[dict[str, Any]]:
+    def node_sockets(self, node: str) -> dict[str, Any]:
         """The listening TCP and UDP sockets of a node, with the processes that have them: the protocol,
         the state, the local address, the interface after "%", the port, and the name and the pid of each
         process. A socket of the kernel (for example the UDP port of vxlan) has no process. ss runs under
         sudo.
 
         Returns:
-            The sockets. The list is empty if no socket listens.
+            items: the sockets. They are empty if no socket listens.
 
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        return as_dicts(ask(self._node(node).netns.sockets))
+        return {"items": as_dicts(ask(self._node(node).netns.sockets))}
 
     def node_routes(self, node: str) -> dict[str, Any]:
-        """The IPv4 routes of the main table of a node, and its routing policy rules. A route has the
-        destination, the gateway, the device, the protocol, the scope, the source address, the metric, the
-        type and the flags. A rule has the priority, the selectors, the table and the action.
+        """The IPv4 routes of the main table of a node. A route has the destination, the gateway, the device,
+        the protocol, the scope, the source address, the metric, the type and the flags. node_route_rules
+        gives the routing policy rules.
 
         Returns:
-            routes and rules.
+            items: the routes.
 
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        netns = self._node(node).netns
-        return {
-            "routes": as_dicts(ask(netns.routes)),
-            "rules": as_dicts(ask(netns.route_rules)),
-        }
+        return {"items": as_dicts(ask(self._node(node).netns.routes))}
+
+    def node_route_rules(self, node: str) -> dict[str, Any]:
+        """The routing policy rules of a node (ip rule). A rule has the priority, the selectors, the table and
+        the action.
+
+        Returns:
+            items: the rules.
+
+        Raises:
+            ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
+                also gives a ToolError with its message."""
+        return {"items": as_dicts(ask(self._node(node).netns.route_rules))}
 
     def node_facts(self, node: str) -> dict[str, Any]:
         """The basic facts of a node: the hostname, the OS name and version, the kernel, the architecture,
@@ -512,21 +520,21 @@ class ReadTools:
                 also gives a ToolError with its message."""
         return plain(ask(self._node(node).facts))
 
-    def node_devices(self, node: str) -> list[dict[str, Any]]:
+    def node_devices(self, node: str) -> dict[str, Any]:
         """The NICs of a node: each device behind an interface (the address, the bus, the driver, the role pf,
         vf or device, and the NUMA node), with its interfaces. Each interface has the driver, the driver
         version, the firmware and the bus of ethtool -i. An interface that is not in the host network
         namespace (for example a VF in a pod) has driver null.
 
         Returns:
-            The devices. The list is empty if no interface has a device (a VM with virtio has one).
+            items: the devices. They are empty if no interface has a device (a VM with virtio has one).
 
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
         n = self._node(node)
         interfaces = {i.name: i for i in ask(n.netns.interfaces)}
-        return [device_row(d, interfaces) for d in ask(n.devices)]
+        return {"items": [device_row(d, interfaces) for d in ask(n.devices)]}
 
     def node_container_logs(self, node: str, container: str, tail: int | None = None) -> dict[str, Any] | None:
         """The log of a container from the container runtime of a node (crictl logs): also for an exited
@@ -536,32 +544,32 @@ class ReadTools:
         include the time of each line.
 
         Returns:
-            truncated (true if log_bytes cut the log) and the log. null if the runtime has no container
-            with that ID.
+            tail: the tail that the tool applied; truncated: true if log_bytes cut the log (the newest lines
+            are missing); text: the log. null if the runtime has no container with that ID.
 
         Raises:
             ToolError: the node is not in the site; tail is less than 1; the ID has a wrong form. A failure
                 of ktest-api (SSH, a command, the time) also gives a ToolError with its message."""
         size = bound(tail, self.profile.bounds.log_lines, "tail")
         found = ask(self._node(node).cri.logs, container, tail=size, max_bytes=self.profile.bounds.log_bytes)
-        return {"truncated": found.truncated, "log": found.text} if found is not None else None
+        return {"tail": size, "truncated": found.truncated, "text": found.text} if found is not None else None
 
-    def node_units(self, node: str) -> list[dict[str, Any]]:
+    def node_units(self, node: str) -> dict[str, Any]:
         """The systemd units that started in the current boot of a node, in the order of their start,
         with their state, result and restarts. The times are seconds since the boot.
 
         Returns:
-            The units.
+            items: the units.
 
         Raises:
             ToolError: the node is not in the site. A failure of ktest-api (SSH, a command, the API, the time)
                 also gives a ToolError with its message."""
-        return as_dicts(ask(self._node(node).systemd.unit_timeline))
+        return {"items": as_dicts(ask(self._node(node).systemd.unit_timeline))}
 
     def k8s_get(self, kind: ReadKind, name: str, namespace: str | None = None) -> dict[str, Any] | None:
         """One Kubernetes object of a kind in the list (no Secret). The tool removes the values that can hold
         a secret: env values, probe httpHeaders values, the data of a ConfigMap and the parameters of a
-        StorageClass (the keys stay), and the last-applied annotation.
+        StorageClass (the keys stay), and the last-applied annotation. It also removes metadata.managedFields.
 
         Returns:
             The object, or null if it does not exist.
@@ -614,8 +622,9 @@ class ReadTools:
         of these lines. previous=true gives the log of the container before its last restart.
 
         Returns:
-            truncated (true if log_bytes cut the log) and the log. null if the pod or the container does not
-            exist, or (previous=true) if the container has no earlier run.
+            tail: the tail that the tool applied; truncated: true if log_bytes cut the log (the newest lines
+            are missing); text: the log. null if the pod or the container does not exist, or (previous=true)
+            if the container has no earlier run.
 
         Raises:
             ToolError: tail is less than 1; a name has a wrong form; the API refuses the call. A failure of
@@ -630,7 +639,7 @@ class ReadTools:
             previous=previous,
             max_bytes=self.profile.bounds.log_bytes,
         )
-        return {"truncated": found.truncated, "log": found.text} if found is not None else None
+        return {"tail": size, "truncated": found.truncated, "text": found.text} if found is not None else None
 
     def k8s_events(
         self,
@@ -713,7 +722,7 @@ class ReadTools:
         tail: int | None = None,
         start: int | None = None,
         match: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         """The log of a Concourse build of a job (build_number as in the UI), without color codes. attempt 0
         is the build itself; attempt N is its Nth rerun (build.N in the Concourse UI).
         - tail: the count of lines. Bound: the log_lines of the profile; a larger value or no value gives it.
@@ -721,12 +730,14 @@ class ReadTools:
           the tool stops reading there, so this is quick for a large log.
         - match: only the lines that contain this text (plain text, not a pattern). Each line then starts
           with its line number.
-        The tool reads at most the ci_log_bytes of the profile. truncated is true if ci_log_bytes stopped the
-        read before the end of the log. "read" is the number of lines read. When truncated is true, the
-        lines are the end of the part read (the first ci_log_bytes of the stream), not the end of the build.
+        - The tool reads at most the ci_log_bytes of the profile. The answer has at most the log_bytes of the
+          profile, from the start of the selected lines.
+        - truncated is true if ci_log_bytes stopped the read before the end of the log, or if log_bytes cut the
+          selected lines. Then the lines are not the end of the build.
 
         Returns:
-            found=false if the build does not exist. Else found=true, read, truncated and the log.
+            null if the build does not exist. Else tail: the tail that the tool applied; truncated; and text:
+            the lines.
 
         Raises:
             ToolError: the server has no Concourse; tail or start is less than 1; Concourse refuses the call
@@ -746,9 +757,8 @@ class ReadTools:
             max_bytes=self.profile.bounds.ci_log_bytes,
         )
         if found is None:
-            return {"found": False}
+            return None
         kept: collections.deque[str] = collections.deque(maxlen=lines if start is None else None)
-        number = 0
         try:
             for number, line in enumerate(found, 1):
                 if start is not None and number < start:
@@ -765,7 +775,12 @@ class ReadTools:
             raise ToolError(str(e)) from e
         finally:
             found.close()  # stop the download
-        return {"found": True, "read": number, "truncated": found.truncated, "log": "\n".join(kept)}
+        text = "\n".join(kept)
+        data = text.encode()
+        cut = len(data) > self.profile.bounds.log_bytes
+        if cut:
+            text = data[: self.profile.bounds.log_bytes].decode(errors="ignore")  # keep the start, as k8s.logs
+        return {"tail": lines, "truncated": found.truncated or cut, "text": text}
 
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")  # a color or cursor code in a terminal log
@@ -852,8 +867,8 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
   k8s_logs for a pod, previous=true for the container before a restart.
 - First checks: k8s_nodes and k8s_events for the cluster; node_kernel_problems, node_journal_boots, node_resources,
   node_filesystems and node_certificates for a node. Times are Unix seconds unless a tool tells else.
-- Network: node_interfaces, node_link (one interface, VXLAN settings), node_routes, node_sockets, node_neighbors,
-  node_fdb (VXLAN and bridge FDB), node_iptables. NICs, drivers and firmware: node_devices.
+- Network: node_interfaces, node_link (one interface, VXLAN settings), node_routes, node_route_rules, node_sockets,
+  node_neighbors, node_fdb (VXLAN and bridge FDB), node_iptables_chains, then node_iptables for the rules of a chain. NICs, drivers and firmware: node_devices.
 - The host: node_facts (OS, kernel, CPUs, memory, uptime, clock sync).
 - Containers without the API: node_containers, node_container_logs (the ID of node_containers).
 - Probes (only in the profile diagnose): pod_probe (reachability, loss, round trip, MTU) and pod_path (the
