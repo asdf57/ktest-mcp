@@ -21,29 +21,31 @@ The server is the only access of the agent to the site.
 flowchart LR
   you([You]) --> agent
 
-  subgraph claude["container: the agent"]
-    agent["Claude Code or another MCP client<br/>only the ktest-mcp tools<br/>no SSH key, no kubeconfig"]
+  subgraph A [Agent container]
+    agent[MCP client]
   end
 
-  subgraph mcp["container: ktest-mcp"]
-    server["ktest-mcp<br/>a profile: read or diagnose<br/>fixed tools"]
-    api["ktest-api<br/>in the same process<br/>enforces the Limits"]
-    secrets[("SSH key, known_hosts,<br/>kubeconfig, inventory")]
-    server --> api
-    secrets -.-> api
+  subgraph M [ktest-mcp container]
+    server[ktest-mcp] --> api[ktest-api]
+    secrets[(Secrets)] -.-> api
   end
 
-  agent -- "MCP over HTTP with a token<br/>internal network, no other route" --> server
-  agent -- "HTTPS" --> model[("the model API")]
-  api -- "SSH: fixed commands" --> nodes[["the nodes"]]
-  api -- "HTTPS: read requests" --> kube[["the Kubernetes API"]]
+  agent -->|MCP + token| server
+  agent -->|HTTPS| model[Model API]
+  api -->|SSH| nodes[Nodes]
+  api -->|HTTPS| kube[Kubernetes API]
 ```
 
-- The agent has only the ktest-mcp tools.
+- The agent is Claude Code or another MCP client. It has only the ktest-mcp tools.
 - The agent has no SSH key and no kubeconfig. It has only the token of the server.
+- The agent connects to ktest-mcp over MCP on HTTP, on an internal network.
 - The agent has no route to the nodes or to the Kubernetes API.
+- The profile of the server (read or diagnose) selects its fixed tools.
+- ktest-api runs in the same process as ktest-mcp. It enforces the Limits of the profile.
+- The secrets are the SSH key, known_hosts, the kubeconfig and the inventory.
 - The secrets are only in the ktest-mcp container.
-- ktest-api uses the secrets for SSH to the nodes and for HTTPS to the Kubernetes API.
+- ktest-api runs fixed commands on the nodes over SSH.
+- ktest-api sends read requests to the Kubernetes API over HTTPS.
 
 To set up the two containers, see [Run the server in a container](docs/running.md#run-the-server-in-a-container).
 
