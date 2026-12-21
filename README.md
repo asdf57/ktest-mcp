@@ -22,18 +22,18 @@ flowchart LR
   you([You]) --> agent
 
   subgraph A [Agent container]
-    agent[MCP client]
+    agent["MCP client<br/>ktest-mcp tools only<br/>no SSH key"]
   end
 
   subgraph M [ktest-mcp container]
-    server[ktest-mcp] --> api[ktest-api]
-    secrets[(Secrets)] -.-> api
+    server["ktest-mcp<br/>profile: read"] --> api["ktest-api<br/>enforces Limits"]
+    secrets["Secrets<br/>SSH key, kubeconfig"] -.-> api
   end
 
   agent -->|MCP + token| server
   agent -->|HTTPS| model[Model API]
-  api -->|SSH| nodes[Nodes]
-  api -->|HTTPS| kube[Kubernetes API]
+  api -->|SSH: fixed commands| nodes[Nodes]
+  api -->|HTTPS: reads| kube[Kubernetes API]
 ```
 
 - The agent is Claude Code or another MCP client. It has only the ktest-mcp tools.
