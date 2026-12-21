@@ -26,6 +26,7 @@ from typing import Any, override
 from unittest import mock
 
 import ktest_api
+from ktest_api._ssh import PATH_PREFIX
 from ktest_mcp.profiles import PROFILES
 
 # The Kubernetes node of the fake cluster. It matches the inventory host w1 by its address.
@@ -78,6 +79,9 @@ with open(os.environ["FAKE_SSH_LOG"], "a", encoding="utf-8") as log:
 with open(os.environ["FAKE_SSH_LOG"] + ".argv", "a", encoding="utf-8") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 words = shlex.split(remote)
+PREFIX = ["env", "-u", "LC_ALL", "LC_MESSAGES=C", "PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin"]
+if words[: len(PREFIX)] == PREFIX:
+    words = words[len(PREFIX) :]  # the start of each command of ktest-api
 if words[:3] == ["sudo", "-n", "--"]:
     words = words[3:]
 if words[:1] == ["timeout"]:
@@ -201,10 +205,18 @@ class _Server(http.server.ThreadingHTTPServer):
     calls: list[tuple[str, str]]
 
 
+def split_remote(remote: str) -> list[str]:
+    """The words of a remote command, as the shell of the node splits them, without the start of each
+    command of ktest-api (PATH_PREFIX: the PATH and the language of the messages)."""
+    words = shlex.split(remote)
+    prefix = shlex.split(PATH_PREFIX)
+    return words[len(prefix) :] if words[: len(prefix)] == prefix else words
+
+
 def command_of(remote: str) -> str | list[str]:
     """The command that ktest-api gave: a str for `sh -c <cmd>`, else the exact command (a list). Without
-    the sudo prefix."""
-    words = shlex.split(remote)
+    the PATH and the sudo prefix."""
+    words = split_remote(remote)
     if words[:3] == ["sudo", "-n", "--"]:
         words = words[3:]
     elif words[:2] == ["sudo", "-n"]:
@@ -266,8 +278,8 @@ class SiteTestCase(unittest.TestCase):
 
     def remote_argv(self) -> list[list[str]]:
         """The remote commands that reached ssh, each split as the shell of the node splits it: with the
-        sudo prefix, and `sh -c <cmd>` for a shell command."""
-        return [shlex.split(json.loads(line)) for line in self.log.read_text(encoding="utf-8").splitlines()]
+        sudo prefix, and `sh -c <cmd>` for a shell command. Without the PATH of ktest-api."""
+        return [split_remote(json.loads(line)) for line in self.log.read_text(encoding="utf-8").splitlines()]
 
     def ssh_argv(self) -> list[list[str]]:
         """The arguments of each ssh call, without the program name."""

@@ -7,7 +7,7 @@ import inspect
 import threading
 import time
 import unittest
-from collections.abc import Generator
+from collections.abc import Generator, Iterable, Iterator
 from typing import Any
 from unittest import mock
 
@@ -15,12 +15,13 @@ from _fake import SiteTestCase
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ktest_api.cri import Container
 from ktest_api.device import Device, Mlx
 from ktest_api.net import ProbeResult, TcState
 from ktest_api import Error, Event, FileContent, Items, Journal, JSONError, K8sNode, Limits, LogText, Refused
 from ktest_mcp.limits import NodeLocks, RateLimit
 from ktest_mcp import profiles
-from ktest_mcp.profiles import PROFILES, Profile
+from ktest_mcp.profiles import PROFILES, Bounds, Profile
 from ktest_mcp.redact import REMOVED, api_version, redact
 from ktest_mcp.server import AUDIT_VALUE, AuditedServer, build, open_platform
 from ktest_mcp.probe import ProbeTools
@@ -28,29 +29,9 @@ from ktest_mcp.tools import ReadTools, ask, event_row, node_row, plain, tool_nam
 
 READ_NAMES = set(tool_names(ReadTools))
 PROBE_NAMES = set(tool_names(ProbeTools))
-# The tools whose result has typed objects of ktest-api: include_raw adds their .raw.
-RAW_TOOLS = (
-    "node_journal",
-    "node_processes",
-    "node_packages",
-    "node_kernel_problems",
-    "node_journal_boots",
-    "node_filesystems",
-    "node_certificates",
-    "node_containers",
-    "node_interfaces",
-    "node_link",
-    "node_fdb",
-    "node_neighbors",
-    "node_sockets",
-    "node_routes",
-    "node_facts",
-    "node_devices",
-    "node_units",
-    "k8s_events",
-    "k8s_nodes",
-    "k8s_pods",
-)
+# The tools with include_raw: only the Kubernetes tools, with the values removed as in k8s_get. A node tool
+# has no include_raw: systemctl Environment= and the journal field _CMDLINE can hold a secret.
+RAW_TOOLS = ("k8s_events", "k8s_nodes", "k8s_pods")
 READ = PROFILES["read"]
 DIAGNOSE = PROFILES["diagnose"]
 POD_ARGS = {"from_namespace": "env", "from_pod": "p", "to_namespace": "env", "to_pod": "p"}
@@ -108,14 +89,14 @@ UNIT_FIELDS = (
 # The exact commands of each read tool with BASE_ARGS on the fake site, as the node splits them.
 COMMANDS: dict[str, list[list[str]]] = {
     "nodes": [],
-    "node_journal": [SUDO + JOURNAL + ["-b", "0", "-n", "1001"]],
+    "node_journal": [SUDO + JOURNAL + ["-b", "0", "-n", "1000"]],
     "node_file": [["realpath", "-e", "--", "/etc/hosts"], READ_FILE + ["/etc/hosts"]],
     "node_processes": [PS],
     "node_packages": [
         ["dpkg-query", "-W", "-f", "${Package}\\t${Version}\\t${Architecture}\\t${db:Status-Abbrev}\\n", "--", "*"]
     ],
     "node_kernel_problems": [
-        SUDO + JOURNAL + ["-b", "0", "-k", "--case-sensitive=true", "-g", KERNEL_PROBLEMS, "-n", "1001"]
+        SUDO + JOURNAL + ["-b", "0", "-k", "--case-sensitive=true", "-g", KERNEL_PROBLEMS, "-n", "1000"]
     ],
     "node_journal_boots": [SUDO + ["env", "TZ=UTC", "journalctl", "--list-boots", "--no-pager"]],
     "node_resources": [
@@ -144,7 +125,7 @@ COMMANDS: dict[str, list[list[str]]] = {
     "node_containers": [SUDO + ["crictl", "ps", "-a", "-o", "json"], *CLOCK],
     "node_interfaces": [["ip", "-j", "-d", "addr", "show"]],
     "node_link": [["ip", "-j", "-d", "addr", "show"]],
-    "node_fdb": [["ip", "-j", "link", "show", "dev", "eth0"], SUDO + ["bridge", "-j", "fdb", "show", "dev", "eth0"]],
+    "node_fdb": [["ip", "-j", "link", "show", "dev", "eth0"], ["bridge", "-j", "fdb", "show", "dev", "eth0"]],
     "node_neighbors": [["ip", "-j", "neigh", "show"]],
     "node_sockets": [SUDO + ["ss", "-H", "-l", "-n", "-t", "-u", "-p"]],
     "node_routes": [["ip", "-j", "route", "show", "table", "main"], ["ip", "-j", "rule", "show"]],
@@ -158,7 +139,7 @@ COMMANDS: dict[str, list[list[str]]] = {
     ],
     "node_devices": [["ip", "-j", "-d", "addr", "show"], ["ls", "-1", "--", "/sys/class/net"]],
     "node_container_logs": [
-        SUDO + ["crictl", "logs", "--timestamps", "--tail", "2000", "--limit-bytes", "1048577", "c1"]
+        SUDO + ["crictl", "logs", "--timestamps", "--tail", "200", "--limit-bytes", "1048577", "c1"]
     ],
     "node_units": [
         ["systemctl", "list-units", "--all", "--plain", "--no-legend", "--no-pager"],
@@ -173,14 +154,14 @@ COMMANDS: dict[str, list[list[str]]] = {
     "ci_build_log": [],
 }
 # The exact API calls of each tool with BASE_ARGS, without the discovery of the kinds. A call without a
-# limit gets the limit of the profile from ktest-api.
+# size argument gets the bound of the profile (Bounds).
 API_CALLS: dict[str, list[tuple[str, str]]] = {
     "k8s_get": [("GET", "/api/v1/namespaces/ns/configmaps/cm")],
-    "k8s_list": [("GET", "/api/v1/namespaces/ns/pods?limit=500")],
-    "k8s_logs": [("GET", "/api/v1/namespaces/ns/pods/p/log?tailLines=2000&limitBytes=1048577")],
-    "k8s_events": [("GET", "/api/v1/events?limit=500")],
-    "k8s_nodes": [("GET", "/api/v1/nodes?limit=500")],
-    "k8s_pods": [("GET", "/api/v1/pods?limit=500")],
+    "k8s_list": [("GET", "/api/v1/namespaces/ns/pods?limit=5000")],
+    "k8s_logs": [("GET", "/api/v1/namespaces/ns/pods/p/log?tailLines=200&limitBytes=1048577")],
+    "k8s_events": [("GET", "/api/v1/events?limit=5000")],
+    "k8s_nodes": [("GET", "/api/v1/nodes?limit=5000")],
+    "k8s_pods": [("GET", "/api/v1/pods?limit=5000")],
 }
 
 # Values that do harm if a shell runs them, if a program takes them as an option, or if a check of
@@ -214,15 +195,30 @@ def fail() -> None:
     raise Error("node1: journalctl: no permission")
 
 
-def no_lines(*_: object, **__: object) -> Generator[str, None, None]:
-    yield from ()
+class Lines:
+    """A fake LogLines of ktest-api: the lines, close() and truncated."""
+
+    def __init__(self, lines: Iterable[str], truncated: bool = False) -> None:
+        self.lines = iter(lines)
+        self.truncated = truncated
+        self.closed = False
+
+    def __iter__(self) -> Iterator[str]:
+        return self.lines
+
+    def close(self) -> None:
+        self.closed = True
 
 
-def iter_lines(lines: list[str]) -> Generator[str, None, None]:
-    yield from lines
+def no_lines(*_: object, **__: object) -> Lines:
+    return Lines([])
 
 
-def counted_lines(count: int, read: list[int]) -> Generator[str, None, None]:
+def iter_lines(lines: list[str], truncated: bool = False) -> Lines:
+    return Lines(lines, truncated)
+
+
+def counted(count: int, read: list[int]) -> Generator[str, None, None]:
     """count log lines; read records each line that the caller takes."""
     for i in range(1, count + 1):
         read.append(i)
@@ -292,12 +288,19 @@ class ProfileTest(unittest.TestCase):
         self.assertTrue(limits.read_only)
         self.assertNotIn("Secret", limits.kinds or ())
         self.assertIn("Node", limits.kinds or ())  # the Platform lists the nodes at its start
-        self.assertEqual(
-            (limits.max_file_bytes, limits.max_items, limits.max_entries, limits.max_log_bytes, limits.max_seconds),
-            (65536, 500, 1000, 1 << 20, 30),
-        )
+        self.assertEqual(limits.max_seconds, 30)
+        expected = {
+            "list_items": 5000,
+            "file_bytes": 65_536,
+            "journal_entries": 1000,
+            "log_lines": 200,
+            "log_bytes": 1 << 20,
+            "ci_log_bytes": 200_000_000,
+            "iptables_rules": 500,
+        }
+        self.assertEqual(dataclasses.asdict(READ.bounds), expected)
+        self.assertEqual(DIAGNOSE.bounds, READ.bounds)
         self.assertIn("/var/log/*", limits.allowed_file_paths or ())
-        self.assertEqual(READ.ci_log_bytes, 200_000_000)
         self.assertIn("/etc/kubernetes/pki/ca.crt", limits.allowed_certificate_paths or ())
 
     def test_each_profile_gives_each_field(self) -> None:
@@ -307,7 +310,7 @@ class ProfileTest(unittest.TestCase):
             entry = source.split(f'"{name}": Profile(', 1)[1].split("\n    ),", 1)[0]
             for f in dataclasses.fields(Profile):
                 self.assertIn(f"\n        {f.name}=", entry, (name, f.name))
-            for f in dataclasses.fields(Limits):
+            for f in dataclasses.fields(Limits) + dataclasses.fields(Bounds):
                 self.assertIn(f"\n            {f.name}=", entry, (name, f.name))
 
 
@@ -466,9 +469,11 @@ class ServerTest(unittest.TestCase):
     def test_ci_log_without_color_codes_and_only_the_tail(self) -> None:
         ci = mock.Mock()
         ci.build_log_lines.return_value = iter_lines(["\x1b[32mfetching\x1b[0m\r", "one\r", "two\r"])
-        out = ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("deploy", "rollout", build_number=3, attempt=1, lines=2)
+        out = ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("deploy", "rollout", build_number=3, attempt=1, tail=2)
         self.assertEqual(out, {"found": True, "read": 3, "truncated": False, "log": "one\ntwo"})
-        ci.build_log_lines.assert_called_once_with("deploy", "rollout", build=3, attempt=1, max_bytes=READ.ci_log_bytes)
+        ci.build_log_lines.assert_called_once_with(
+            "deploy", "rollout", build=3, attempt=1, max_bytes=READ.bounds.ci_log_bytes
+        )
         ci.build_log_lines.return_value = None
         self.assertEqual(
             ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("deploy", "rollout", build_number=9), {"found": False}
@@ -477,10 +482,20 @@ class ServerTest(unittest.TestCase):
     def test_ci_log_from_a_line_stops_reading(self) -> None:
         ci = mock.Mock()
         read: list[int] = []
-        ci.build_log_lines.return_value = counted_lines(1000, read)
-        out = ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("p", "j", build_number=1, start=10, lines=3)
+        lines = Lines(counted(1000, read))
+        ci.build_log_lines.return_value = lines
+        out = ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("p", "j", build_number=1, start=10, tail=3)
         self.assertEqual(out["log"], "line 10\nline 11\nline 12")
         self.assertEqual((out["read"], len(read)), (12, 12))  # the other lines are not read
+        self.assertTrue(lines.closed)
+
+    def test_ci_log_truncated_comes_from_ktest_api(self) -> None:
+        ci = mock.Mock()
+        ci.build_log_lines.return_value = iter_lines(["a", "b"], truncated=True)
+        self.assertTrue(ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("p", "j", build_number=1)["truncated"])
+        ci.build_log_lines.return_value = iter_lines([f"line {i}" for i in range(500)])
+        out = ReadTools(mock.Mock(), READ, ci=ci).ci_build_log("p", "j", build_number=1, tail=10**9)
+        self.assertEqual(len(out["log"].splitlines()), READ.bounds.log_lines)  # the bound of the profile
 
     def test_ci_log_lines_that_match(self) -> None:
         ci = mock.Mock()
@@ -539,7 +554,8 @@ class ServerTest(unittest.TestCase):
             api = mock.Mock()
             api.node.return_value.name = "w1"
             texts = {"/proc/meminfo": meminfo, "/proc/loadavg": loadavg}
-            api.node.return_value.file.side_effect = lambda path, t=texts: FileContent(path, t.get(path, ""), False)
+            file = api.node.return_value.file
+            file.side_effect = lambda path, t=texts, **_: FileContent(path, t.get(path, ""), False)
             with self.subTest(meminfo=meminfo, loadavg=loadavg):
                 with self.assertRaisesRegex(ToolError, why) as caught:
                     ReadTools(api, READ).node_resources("w1")
@@ -560,16 +576,16 @@ class RefusalTest(unittest.TestCase):
         ReadTools(api, READ).node_journal("n1", text="a.b (c)")
         self.assertEqual(api.node.return_value.journal.entries.call_args.kwargs["grep"], r"a\.b\ \(c\)")
 
-    def test_max_entries_is_limit_in_node_journal_and_keep_is_keep_in_node_kernel_problems(self) -> None:
+    def test_tail_is_tail_in_node_journal_and_node_kernel_problems(self) -> None:
         api = mock.Mock()
         journal = api.node.return_value.journal
         journal.entries.return_value = Journal()
         journal.kernel_problems.return_value = Journal()
-        ReadTools(api, READ).node_journal("n1", max_entries=3)
-        ReadTools(api, READ).node_kernel_problems("n1", keep=4)
-        self.assertEqual(journal.entries.call_args.kwargs["limit"], 3)
+        ReadTools(api, READ).node_journal("n1", tail=3)
+        ReadTools(api, READ).node_kernel_problems("n1", tail=4)
+        self.assertEqual(journal.entries.call_args.kwargs["tail"], 3)
         self.assertNotIn("keep", journal.entries.call_args.kwargs)
-        self.assertEqual(journal.kernel_problems.call_args.kwargs["keep"], 4)
+        self.assertEqual(journal.kernel_problems.call_args.kwargs, {"boot": 0, "tail": 4})
 
     def test_no_secrets_from_kubernetes(self) -> None:
         api = mock.Mock()
@@ -587,10 +603,16 @@ class RefusalTest(unittest.TestCase):
         tools = ReadTools(mock.Mock(), READ, ci=mock.Mock())
         wrong: list[tuple[str, dict[str, Any]]] = [
             ("node_journal", {"node": "n1", "text": "x" * 201}),
-            ("node_iptables", {"node": "n1", "max_rules": 0}),
+            ("node_journal", {"node": "n1", "tail": 0}),
+            ("node_kernel_problems", {"node": "n1", "tail": -1}),
+            ("node_iptables", {"node": "n1", "limit": 0}),
             ("k8s_logs", {"namespace": "ns", "pod": "p", "tail": 0}),
             ("node_container_logs", {"node": "n1", "container": "c1", "tail": 0}),
-            ("ci_build_log", {"pipeline": "p", "job": "j", "build_number": 1, "lines": 0}),
+            ("ci_build_log", {"pipeline": "p", "job": "j", "build_number": 1, "tail": 0}),
+            ("k8s_list", {"kind": "Pod", "limit": 0}),
+            ("k8s_pods", {"limit": 0}),
+            ("k8s_nodes", {"limit": 0}),
+            ("k8s_events", {"limit": 0}),
         ]
         for name, kwargs in wrong:
             with self.assertRaises(ToolError, msg=f"{name} {kwargs}"):
@@ -671,28 +693,43 @@ class NodeLockTest(unittest.TestCase):
         self.assertIsInstance(server.node_locks, NodeLocks)
 
 
-class MaxItemsTest(unittest.TestCase):
-    def test_the_tools_pass_the_value_of_the_agent(self) -> None:
+class LimitTest(unittest.TestCase):
+    def test_the_tools_pass_the_value_of_the_agent_or_the_bound(self) -> None:
         api = no_nodes()
         api.k8s.nodes.return_value = Items([K8sNode.from_raw({"metadata": {"name": n}}) for n in ("a", "b")], True)
         api.k8s.pods.return_value = api.k8s.events.return_value = Items()
         read = ReadTools(api, READ)
-        found = read.k8s_nodes(max_items=2)
+        found = read.k8s_nodes(limit=2)
         self.assertEqual((found["truncated"], [n["name"] for n in found["items"]]), (True, ["a", "b"]))
-        self.assertEqual(read.k8s_pods(max_items=5), {"truncated": False, "items": []})
+        self.assertEqual(read.k8s_pods(limit=5), {"truncated": False, "items": []})
         self.assertEqual(read.k8s_events(), {"truncated": False, "items": []})
         api.k8s.nodes.assert_called_once_with(limit=2, raw=True)
         api.k8s.pods.assert_called_once_with(namespace=None, selector=None, node=None, limit=5, raw=False)
         api.k8s.events.assert_called_once_with(
-            namespace=None, object_name=None, warnings_only=False, limit=None, raw=False
+            namespace=None, object_name=None, warnings_only=False, limit=READ.bounds.list_items, raw=False
         )
 
     def test_iptables_tells_a_cut_chain(self) -> None:
         api = no_nodes()
         api.node.return_value.netns.iptables.return_value = {"INPUT": ["-A INPUT -j a", "-A INPUT -j b"]}
-        found = ReadTools(api, READ).node_iptables("n1", chain="INPUT", max_rules=1)
+        found = ReadTools(api, READ).node_iptables("n1", chain="INPUT", limit=1)
         self.assertEqual((found["rules_total"], found["truncated"], found["rules"]), (2, True, ["-A INPUT -j a"]))
-        self.assertFalse(ReadTools(api, READ).node_iptables("n1", chain="INPUT", max_rules=2)["truncated"])
+        self.assertFalse(ReadTools(api, READ).node_iptables("n1", chain="INPUT", limit=2)["truncated"])
+
+    def test_node_containers_filters_by_pod_and_name(self) -> None:
+        api = no_nodes()
+        rows = [
+            Container("c1", "app", "s1", "p1", "ns", "u1", "img", "ref", "running", 1.0, 0, {}, {}),
+            Container("c2", "side", "s1", "p1", "ns", "u1", "img", "ref", "running", 2.0, 0, {}, {}),
+            Container("c3", "app", "s2", "p2", "ns", "u2", "img", "ref", "exited", 3.0, 1, {}, {}),
+        ]
+        api.node.return_value.cri.containers.return_value = rows
+        read = ReadTools(api, READ)
+        self.assertEqual([c["id"] for c in read.node_containers("n1", pod="p1")], ["c1", "c2"])
+        self.assertEqual([c["id"] for c in read.node_containers("n1", name="app")], ["c1", "c3"])
+        self.assertEqual([c["id"] for c in read.node_containers("n1", pod="p2", name="app")], ["c3"])
+        self.assertEqual(read.node_containers("n1", pod="nosuch"), [])
+        api.node.return_value.cri.containers.assert_called_with(state=None)
 
     def test_truncated_comes_from_ktest_api(self) -> None:
         api = no_nodes()
@@ -793,12 +830,9 @@ class SiteToolTest(SiteTestCase):
                 json.dumps(result.structured_content)
         with self.assertLogs("ktest_mcp"):
             plain_rows = call(server, "node_interfaces", {"node": "w1"}).structured_content["result"]
-            raw_rows = call(server, "node_interfaces", {"node": "w1", "include_raw": True}).structured_content["result"]
             pods = call(server, "k8s_pods", {"namespace": "env", "include_raw": True}).structured_content
             nodes = call(server, "k8s_nodes", {"include_raw": True}).structured_content
         self.assertNotIn("raw", plain_rows[0])
-        self.assertEqual(raw_rows[0]["raw"]["ifname"], "eth0")
-        self.assertNotIn("netns", raw_rows[0])
         env = pods["items"][0]["raw"]["spec"]["containers"][0]["env"][0]
         self.assertEqual(env["name"], "TOKEN")
         self.assertNotIn("secret", json.dumps(pods))  # the env value is removed as in k8s_get
@@ -822,7 +856,6 @@ class SiteToolTest(SiteTestCase):
                 json.dumps(found)
                 self.assertFalse({"netns", "node", "probe", "raw"} & set(found))
         self.assertEqual(plain(eth0)["name"], "eth0")
-        self.assertIn("raw", plain(eth0, include_raw=True))
 
     def test_an_unexpected_exception_tells_its_type_and_message(self) -> None:
         with self.assertLogs("ktest_mcp"):

@@ -5,10 +5,12 @@ A profile holds each setting that decides what an agent may touch, and how much.
 - The profile stays the same while the server runs.
 - To add or change a profile, edit PROFILES in this file.
 
-A profile has two parts:
-- limits: a ktest_api.Limits. ktest-api enforces it: the Kubernetes requests, the file reads, the
-  certificate reads, the sizes and the times. The permissions of the SSH user are a second limit of the file reads.
-- tools, rate_limit and ci_log_bytes: ktest-mcp uses them.
+A profile has three parts:
+- limits: a ktest_api.Limits. ktest-api enforces it: read-only, the kinds, the file paths, the
+  certificate paths and the time. The permissions of the SSH user are a second limit of the file reads.
+- bounds: the Bounds. Each bounded tool gives its Bounds value to ktest-api as the size parameter of
+  the call (limit=, tail=, max_bytes=). ktest-api has no size cap of its own.
+- tools and rate_limit: ktest-mcp uses them.
   tools decides which methods of ktest-api an agent can reach.
 
 No tool reaches node.run() or netns.run(): ktest-api cannot judge an arbitrary command.
@@ -18,7 +20,7 @@ The profiles:
 - diagnose: the read tools and the probe tools (ProbeTools). A probe sends test packets between two
   pods. It changes no state.
 
-Each entry of PROFILES gives each field of Profile and of Limits. The dataclass Profile has no defaults.
+Each entry of PROFILES gives each field of Profile, of Limits and of Bounds. Profile and Bounds have no defaults.
 """
 
 import dataclasses
@@ -32,13 +34,27 @@ from .tools import ReadTools
 
 
 @dataclasses.dataclass(frozen=True)
+class Bounds:
+    """The most data of one tool call. A tool gives the value to ktest-api as the size parameter of the call.
+    An argument of the agent can ask for less, never for more: bound() in tools.py."""
+
+    list_items: int  # k8s_list, k8s_pods, k8s_nodes, k8s_events: the first objects (limit)
+    file_bytes: int  # node_file, and the files of node_resources: the bytes (max_bytes)
+    journal_entries: int  # node_journal, node_kernel_problems: the newest entries (tail)
+    log_lines: int  # k8s_logs, node_container_logs, ci_build_log: the lines (tail)
+    log_bytes: int  # k8s_logs, node_container_logs: the bytes (max_bytes)
+    ci_log_bytes: int  # ci_build_log: the bytes of a build log that the tool reads (max_bytes)
+    iptables_rules: int  # node_iptables: the first rules of a chain (limit)
+
+
+@dataclasses.dataclass(frozen=True)
 class Profile:
     """The settings of a server that decide what an agent may touch, and how much."""
 
     tools: tuple[type, ...]  # the tool classes
     limits: Limits  # the guards that ktest-api enforces
+    bounds: Bounds  # the most data of one tool call
     rate_limit: int | None  # the most calls of each tool in each minute; None: no limit
-    ci_log_bytes: int  # ci_build_log stops reading a build log after this many bytes
 
 
 # node_file reads only a path that matches one of these patterns (fnmatch: "*" also matches "/"). ktest-api
@@ -105,14 +121,18 @@ PROFILES: dict[str, Profile] = {
             kinds=frozenset(get_args(ReadKind)),  # each kind of ReadKind: no Secret
             allowed_file_paths=ALLOWED_FILE_PATHS,
             allowed_certificate_paths=ALLOWED_CERTIFICATE_PATHS,
-            max_file_bytes=65536,
-            max_items=500,
-            max_entries=1000,
-            max_log_bytes=1 << 20,
             max_seconds=30,
         ),
+        bounds=Bounds(
+            list_items=5000,
+            file_bytes=65_536,
+            journal_entries=1000,
+            log_lines=200,
+            log_bytes=1 << 20,
+            ci_log_bytes=200_000_000,
+            iptables_rules=500,
+        ),
         rate_limit=None,
-        ci_log_bytes=200_000_000,
     ),
     # The read tools, and the probes between two pods. A probe sends test packets and changes no state.
     "diagnose": Profile(
@@ -122,13 +142,17 @@ PROFILES: dict[str, Profile] = {
             kinds=frozenset(get_args(ReadKind)),  # each kind of ReadKind: no Secret
             allowed_file_paths=ALLOWED_FILE_PATHS,
             allowed_certificate_paths=ALLOWED_CERTIFICATE_PATHS,
-            max_file_bytes=65536,
-            max_items=500,
-            max_entries=1000,
-            max_log_bytes=1 << 20,
             max_seconds=30,
         ),
+        bounds=Bounds(
+            list_items=5000,
+            file_bytes=65_536,
+            journal_entries=1000,
+            log_lines=200,
+            log_bytes=1 << 20,
+            ci_log_bytes=200_000_000,
+            iptables_rules=500,
+        ),
         rate_limit=None,
-        ci_log_bytes=200_000_000,
     ),
 }
