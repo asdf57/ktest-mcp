@@ -1203,8 +1203,8 @@ class ReadTools:
         Filters: limit.
 
         Returns:
-            items: the builds. null if the pipeline or the job does not exist. The items are empty if the job has
-            no builds.
+            truncated (true if the limit cut the list: the job has more) and items: the builds. null if the
+            pipeline or the job does not exist. The items are empty if the job has no builds.
 
         Raises:
             ToolError: the server has no Concourse; limit is less than 1. A failure of ktest-api (Concourse, the
@@ -1213,7 +1213,7 @@ class ReadTools:
             raise ToolError("the server has no Concourse")
         size = bound(limit, self.profile.bounds.list_items, "limit")
         found = ask(self.ci.builds, pipeline, job, limit=size)
-        return {"items": as_dicts(found)} if found is not None else None
+        return {"truncated": found.truncated, "items": as_dicts(found)} if found is not None else None
 
     def ci_build_log(
         self,

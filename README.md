@@ -726,7 +726,7 @@ A test calls each tool through the server and checks this contract.
 | `node_link_stats` | `{interface, driver_counters, items: [{source, name, value}]}`, or `null` if the node has no such interface |
 | `k8s_kubelet_config` | the configuration, or `null` if the node is not in the API |
 | `k8s_health` | `{ready, live, items: [{endpoint, name, ok, reason}]}` |
-| `ci_builds` | `{items: [{id, name, status, start_time, end_time, team, pipeline, job}]}`, newest first, or `null` if the job does not exist |
+| `ci_builds` | `{truncated, items: [{id, name, status, start_time, end_time, team, pipeline, job}]}`, newest first, or `null` if the job does not exist |
 | `node_file` | `{truncated, text}`, or `null` if the file does not exist |
 | `node_container_logs`, `k8s_logs` | `{tail, truncated, text}`, or `null` if the container or the pod does not exist |
 | `ci_build_log` | `{tail, truncated, text}`, or `null` if the build does not exist |

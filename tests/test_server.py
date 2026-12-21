@@ -701,11 +701,12 @@ class ServerTest(unittest.TestCase):
 
     def test_ci_builds_newest_first(self) -> None:
         ci = mock.Mock()
-        ci.builds.return_value = [Build(12, "12", "failed", 100, 160, "main", "deploy", "unit")]
+        ci.builds.return_value = Items([Build(12, "12", "failed", 100, 160, "main", "deploy", "unit")])
         out = ReadTools(mock.Mock(), READ, ci=ci).ci_builds("deploy", "unit", limit=10**9)
         self.assertEqual(
             out,
-            {"items": [{"id": 12, "name": "12", "status": "failed", "start_time": 100, "end_time": 160}
+            {"truncated": False,
+             "items": [{"id": 12, "name": "12", "status": "failed", "start_time": 100, "end_time": 160}
                        | {"team": "main", "pipeline": "deploy", "job": "unit"}]},
         )  # fmt: skip
         self.assertEqual(ci.builds.call_args, mock.call("deploy", "unit", limit=READ.bounds.list_items))
@@ -1080,7 +1081,7 @@ class SiteToolTest(SiteTestCase):
     def tools(self) -> ReadTools:
         ci = mock.Mock()
         ci.build_log_lines.side_effect = no_lines
-        ci.builds.return_value = []
+        ci.builds.return_value = Items([])
         return ReadTools(self.t, READ, ci=ci)
 
     def test_each_read_tool_sends_exact_commands(self) -> None:
@@ -1097,7 +1098,7 @@ class SiteToolTest(SiteTestCase):
     def test_each_tool_gives_json_through_the_server(self) -> None:
         ci = mock.Mock()
         ci.build_log_lines.side_effect = lambda *_, **__: iter_lines(["a", "b"])
-        ci.builds.return_value = []
+        ci.builds.return_value = Items([])
         with self.assertLogs("ktest_mcp"):
             server = build("diagnose", DIAGNOSE, self.t, ci)
         for name in sorted(READ_NAMES | PROBE_NAMES):
@@ -1114,7 +1115,7 @@ class SiteToolTest(SiteTestCase):
     def test_each_tool_keeps_the_result_contract(self) -> None:
         ci = mock.Mock()
         ci.build_log_lines.side_effect = lambda *_, **__: iter_lines(["a", "b"])
-        ci.builds.return_value = []
+        ci.builds.return_value = Items([])
         with self.assertLogs("ktest_mcp"):
             server = build("diagnose", DIAGNOSE, self.t, ci)
         for name in sorted(READ_NAMES | PROBE_NAMES):
@@ -1545,7 +1546,7 @@ class HostileInputTest(SiteTestCase):
     def test_hostile_values_in_each_parameter(self) -> None:
         ci = mock.Mock()
         ci.build_log_lines.side_effect = no_lines
-        ci.builds.return_value = []
+        ci.builds.return_value = Items([])
         with self.assertLogs("ktest_mcp"):
             # Many calls of each tool: no rate limit, so that each call reaches the tool.
             server = build("diagnose", dataclasses.replace(DIAGNOSE, rate_limit=None), self.t, ci)
