@@ -7,7 +7,7 @@ A privileged read reads a file as root, through sudo. It changes nothing.
 
 from typing import Any, ClassVar
 
-from ..redact import file_answer
+from ..rows import file_row
 from ..utils import ask, get_node
 from . import ToolContext
 
@@ -42,4 +42,4 @@ class PrivilegedReadTools:
         found = ask(get_node(self.api, node).file, path, sudo=True, max_bytes=self.profile.bounds.file_bytes)
         if found is None:
             return None
-        return file_answer(found, self.profile.redact)
+        return file_row(found, self.profile.filters)

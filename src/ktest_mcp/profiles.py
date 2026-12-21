@@ -10,7 +10,7 @@ To add a profile:
 2. Give each field of Profile, Limits and Bounds. They have no defaults.
 3. Select the toolsets (tools/) in tools=.
 4. Keep read_only=True in Limits, unless a toolset of the profile must write.
-5. Set redact: True removes the secret values from the answers (redact.py).
+5. Set filters: the filters of each answer, in order (filters/).
 6. Start the server with --profile <name>.
 
 A profile has three parts:
@@ -18,9 +18,9 @@ A profile has three parts:
   certificate paths and the time. The permissions of the SSH user are a second limit of the file reads.
 - bounds: the Bounds. Each bounded tool gives its Bounds value to ktest-api as the size parameter of
   the call (limit=, tail=, max_bytes=). ktest-api has no size cap of its own.
-- tools, redact and rate_limit: ktest-mcp uses them.
+- tools, filters and rate_limit: ktest-mcp uses them.
   tools decides which methods of ktest-api an agent can reach.
-  redact decides if the tools remove the secret values from the answers (redact.py).
+  filters decides which data the tools remove from the answers (filters/).
 
 No tool reaches node.run() or netns.run(): ktest-api cannot judge an arbitrary command.
 
@@ -29,7 +29,8 @@ The profiles:
 - diagnose: the read tools and the probe tools (ProbeTools). A probe sends test packets between two
   pods, or one DNS query from a pod. It changes no state.
 - privileged-read: the read tools and node_file_sudo (PrivilegedReadTools). node_file_sudo reads a file as
-  root. The profile allows more paths (the kubeadm configs and keys, /var/log/pods) and does not redact.
+  root. The profile allows more paths (the kubeadm configs and keys, /var/log/pods). It removes only
+  metadata.managedFields: the secret values and the key material stay.
 
 Each entry of PROFILES gives each field of Profile, of Limits and of Bounds. Profile and Bounds have no defaults.
 """
@@ -39,7 +40,8 @@ from typing import get_args
 
 from ktest_api import Limits
 
-from .redact import ReadKind
+from .filters import Filter, files, k8s
+from .kinds import ReadKind
 from .tools import Toolset
 from .tools.privileged_read import PrivilegedReadTools
 from .tools.probe import ProbeTools
@@ -77,7 +79,7 @@ class Profile:
     tools: tuple[type[Toolset], ...]  # the toolsets (tools/): their public methods are the tools
     limits: Limits  # the guards that ktest-api enforces
     bounds: Bounds  # the most data of one tool call
-    redact: bool  # True: remove the secret values from the answers (redact.py). False: give them as they are
+    filters: tuple[Filter, ...]  # the filters of each answer, in order; (): the answers as ktest-api gives them
     rate_limit: int | None  # the most calls of each tool in each minute; None: no limit
 
 
@@ -146,7 +148,7 @@ ALLOWED_CERTIFICATE_PATHS = (
 )
 
 # node_file_sudo of the profile privileged-read reads these paths as root, in addition to ALLOWED_FILE_PATHS.
-# They hold key material: the profile does not redact. "*" also matches "/": /etc/kubernetes/pki/* allows
+# They hold key material: the profile does not remove it. "*" also matches "/": /etc/kubernetes/pki/* allows
 # /etc/kubernetes/pki/etcd/ca.key. No pattern matches /var/lib/kubelet/pods/* (mounted volumes, the content of
 # Secrets), /etc/shadow or /etc/sudoers.
 PRIVILEGED_FILE_PATHS = (
@@ -184,7 +186,7 @@ PROFILES: dict[str, Profile] = {
             object_bytes=60_000,
             cache_bytes=33_554_432,
         ),
-        redact=True,
+        filters=(k8s.FILTER_MANAGED_FIELDS, k8s.FILTER_SECRETS, files.FILTER_SECRETS),
         rate_limit=60,  # calls of each tool in each minute: one each second on average, for one agent
     ),
     # The read tools, and the probes between two pods. A probe sends test packets and changes no state.
@@ -212,10 +214,10 @@ PROFILES: dict[str, Profile] = {
             object_bytes=60_000,
             cache_bytes=33_554_432,
         ),
-        redact=True,
+        filters=(k8s.FILTER_MANAGED_FIELDS, k8s.FILTER_SECRETS, files.FILTER_SECRETS),
         rate_limit=60,  # calls of each tool in each minute: one each second on average, for one agent
     ),
-    # The read tools, and node_file_sudo: it reads a file as root. More paths, and no redaction.
+    # The read tools, and node_file_sudo: it reads a file as root. More paths, and no removal of secrets.
     "privileged-read": Profile(
         tools=(ReadTools, PrivilegedReadTools),
         limits=Limits(
@@ -240,7 +242,7 @@ PROFILES: dict[str, Profile] = {
             object_bytes=60_000,
             cache_bytes=33_554_432,
         ),
-        redact=False,  # the key material is the data that this profile reads
+        filters=(k8s.FILTER_MANAGED_FIELDS,),  # the secret values and the key material are the data that it reads
         rate_limit=60,  # calls of each tool in each minute: one each second on average, for one agent
     ),
 }

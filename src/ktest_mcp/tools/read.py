@@ -21,13 +21,15 @@ from ktest_api import (
 )
 from mcp.server.mcpserver.exceptions import ToolError
 
+from ..filters import filtered
+from ..kinds import ReadKind, api_version
 from ..logs import ANSI, log_answer, log_query
-from ..redact import ReadKind, api_object, api_version, file_answer
 from ..rows import (
     api_row,
     apt_row,
     device_row,
     event_row,
+    file_row,
     local_time,
     nft_chain_row,
     nft_rule_row,
@@ -159,7 +161,7 @@ class ReadTools:
         found = ask(self._node(node).file, path, max_bytes=self.profile.bounds.file_bytes)
         if found is None:
             return None
-        return file_answer(found, self.profile.redact)
+        return file_row(found, self.profile.filters)
 
     def node_processes(self, node: str, name: str = "") -> dict[str, Any]:
         """The processes on a node whose command name contains name (literal; empty: all). Each has
@@ -719,7 +721,7 @@ class ReadTools:
                 kind or refuses the call. A failure of ktest-api (the API, the time) also gives a
                 ToolError with its message."""
         found = ask(self.api.k8s.get, api_version(kind), kind, name, namespace)
-        return api_object(found, self.profile.redact) if found is not None else None
+        return filtered(self.profile.filters, "k8s_object", found) if found is not None else None
 
     def k8s_list(
         self,
@@ -753,7 +755,7 @@ class ReadTools:
             field_selector=field_selector,
             limit=bound(limit, self.profile.bounds.list_items, "limit"),
         )
-        return {"truncated": found.truncated, "items": [api_object(i, self.profile.redact) for i in found]}
+        return {"truncated": found.truncated, "items": [filtered(self.profile.filters, "k8s_object", i) for i in found]}
 
     def k8s_logs(
         self,
@@ -831,7 +833,7 @@ class ReadTools:
             limit=bound(limit, self.profile.bounds.list_items, "limit"),
             raw=include_raw,
         )
-        return {"truncated": events.truncated, "items": [event_row(e, self.profile.redact) for e in events]}
+        return {"truncated": events.truncated, "items": [event_row(e, self.profile.filters) for e in events]}
 
     def k8s_nodes(self, limit: int | None = None, include_raw: bool = False) -> dict[str, Any]:
         """The nodes as the API sees them: the conditions (Ready, MemoryPressure, DiskPressure, ...),
@@ -849,7 +851,7 @@ class ReadTools:
                 API, the time) also gives a ToolError with its message."""
         size = bound(limit, self.profile.bounds.list_items, "limit")
         nodes = ask(self.api.k8s.nodes, limit=size, raw=include_raw)
-        return {"truncated": nodes.truncated, "items": [node_row(n, self.profile.redact) for n in nodes]}
+        return {"truncated": nodes.truncated, "items": [node_row(n, self.profile.filters) for n in nodes]}
 
     def k8s_pods(
         self,
@@ -885,7 +887,7 @@ class ReadTools:
             limit=size,
             raw=include_raw,
         )
-        return {"truncated": pods.truncated, "items": [api_row(plain(p), p.raw, self.profile.redact) for p in pods]}
+        return {"truncated": pods.truncated, "items": [api_row(plain(p), p.raw, self.profile.filters) for p in pods]}
 
     def k8s_workloads(
         self,

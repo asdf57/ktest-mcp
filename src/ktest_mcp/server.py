@@ -19,7 +19,7 @@ Profile:
 - In the profiles "read" (the default) and "diagnose", Limits.read_only refuses each write action of ktest-api.
 - The profile "diagnose" also has the probes between two pods and the DNS query from a pod (ProbeTools).
 - The profile "privileged-read" also has node_file_sudo (PrivilegedReadTools): it reads a file as root. It allows
-  more paths, and its answers are not redacted.
+  more paths, and its answers keep the secret values (profiles.py, filters/).
 
 The server is the limit. Give the agent only these tools: no shell, no file tools, no web.
 
@@ -257,7 +257,7 @@ def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | 
     - Without a Concourse, the server has no ci_builds and no ci_build_log.
     - With the rate_limit of the profile, each tool takes at most that many calls per minute.
     - Each profile has the tool result_page: the other pages of a large answer.
-    - It logs the count of the tools.
+    - It logs the count of the tools and the names of the filters.
 
     Returns:
         The MCPServer. It does not run yet.
@@ -279,7 +279,8 @@ def build(name: str, profile: Profile, api: Platform, ci: concourse.Concourse | 
     server.add_tool_of(pager.result_page, READ_HINT)
     counts.append("1 page")
     total = sum(int(c.split()[0]) for c in counts)
-    log.info("profile %s: %d tools (%s)", name, total, ", ".join(counts))
+    names = ", ".join(f.name for f in profile.filters) or "none"
+    log.info("profile %s: %d tools (%s); filters: %s", name, total, ", ".join(counts), names)
     return server
 
 

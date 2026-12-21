@@ -40,7 +40,8 @@ A read as root goes through sudo. Only `node_file_sudo` (`PrivilegedReadTools`,
 - It fails if a call has the keyword `sudo` with a value other than the constant `False`.
 - Its `EXEMPT` list has one module, `tools/privileged_read.py`, with the reason.
 - It fails if an exempt module does not exist.
-- It fails if the profile `read` or `diagnose` has `PrivilegedReadTools`, or does not redact.
+- It fails if the profile `read` or `diagnose` has `PrivilegedReadTools`, or does not have `k8s.secrets` and
+  `files.secrets`.
 
 Some read tools use sudo inside ktest-api, for example `node_journal` and `node_certificates`.
 Each of these runs a fixed command. The agent cannot select the file.
@@ -70,7 +71,7 @@ ktest-mcp also keeps:
 - the rate limit,
 - the lock of each node,
 - the length of each free-text argument (`text_arg_chars`),
-- the removal of secret values in Kubernetes objects and in key files (the field `redact` of the profile),
+- the removal of secret values in Kubernetes objects and in key files (the field `filters` of the profile),
 - the audit line.
 
 ## A read-only client
@@ -148,8 +149,8 @@ Thus ktest-api puts `timeout -k 2 <seconds>` before each node command, and befor
 
 ## Removed values
 
-In a profile with `redact=True` (`read`, `diagnose`), `k8s_get` and `k8s_list` remove values that can hold a
-secret:
+The filter `k8s.secrets` (profiles `read` and `diagnose`) removes values that can hold a secret from each
+Kubernetes object of `k8s_get`, `k8s_list` and `include_raw`:
 
 - the value of each env variable (also in pod templates),
 - the value of each `httpHeaders` entry of a probe,
@@ -157,15 +158,43 @@ secret:
 - the `parameters` of a StorageClass (only the keys stay),
 - the annotation `kubectl.kubernetes.io/last-applied-configuration`.
 
-`node_sandboxes` also removes this annotation: the runtime has the annotations of the pod.
+`k8s.secrets` is a deny-list. It does not remove a secret in `args` or `command`, in another annotation, or in
+the message of an event.
 
-With `redact=True`, `node_file` and `node_file_sudo` also remove key material:
+`node_sandboxes` also removes this annotation, in each profile: the runtime has the annotations of the pod.
+
+The filter `files.secrets` (profiles `read` and `diagnose`) removes key material from `node_file` and
+`node_file_sudo`:
 
 - the `client-key-data` and the `token` of each user of a kubeconfig (`/etc/kubernetes/*.conf`),
 - the content of a file whose name ends with `.key`.
 
-Each profile removes `metadata.managedFields`. The profile `privileged-read` (`redact=False`) removes nothing else.
-See [Redaction](profiles.md#redaction).
+Each profile has `k8s.managed_fields`: it removes `metadata.managedFields`.
+The profile `privileged-read` has no other filter.
+See [The filters](profiles.md#the-filters).
+
+### The filter pipeline
+
+Each answer with a Kubernetes object or a file goes through one function: `filtered()` in `filters/__init__.py`.
+
+- It gets the filters of the profile, the kind of the data and the data.
+- If no filter has this kind, it gives the data as it is.
+- Else it copies the data once, and runs each filter of this kind, in the order of the profile.
+- The data of ktest-api does not change.
+
+`tests/tool_enforcement/test_filters.py` enforces the pipeline:
+
+- It scans each function of `src/ktest_mcp`. A new module is in the scan automatically.
+- It fails if a function reads a Kubernetes object (`k8s.get`, `k8s.list`, `.raw`) or a file (`.file`),
+  and does not call `filtered()`, `api_row()` or `file_row()` (the rows in `rows.py` call `filtered()`).
+- Its `EXEMPT` list has two functions, each with the reason. It fails if an exempt function does not read a source.
+- A self-test shows that the scan finds a function without the filters.
+- It fails if `read` or `diagnose` does not have `k8s.managed_fields`, `k8s.secrets` and `files.secrets`,
+  or if `privileged-read` does not have `k8s.managed_fields`.
+- It fails if a filter is in no profile, or if two filters have the same name.
+- It calls the tools against the fake site. The env value, `managedFields`, the client key, the token and the
+  private key of the fake site must not be in an answer of `read` or `diagnose`.
+- It fails if the reversed order of the filters gives other answers.
 
 `node_sysctls` and `node_unit` read as the SSH user:
 

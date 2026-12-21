@@ -7,6 +7,7 @@ from ktest_api import (
     Device,
     Error,
     Event,
+    FileContent,
     Interface,
     K8sNode,
     NftChain,
@@ -21,7 +22,8 @@ from ktest_api import (
 )
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .redact import LAST_APPLIED, api_object
+from .filters import Filter, filtered
+from .filters.k8s import LAST_APPLIED
 from .utils import as_dicts, ask, percent, plain, quantity
 
 
@@ -109,20 +111,33 @@ def top_node_row(api: Platform, n: K8sNode) -> dict[str, Any]:
     return dict(row, error=error) if error else row
 
 
-def api_row(row: dict[str, Any], raw: dict[str, Any] | None, redact: bool) -> dict[str, Any]:
-    """Add the API object of a row as raw: api_object() of it, as in k8s_get. redact is the field redact of
-    the profile.
+def api_row(row: dict[str, Any], raw: dict[str, Any] | None, filters: tuple[Filter, ...]) -> dict[str, Any]:
+    """Add the API object of a row as raw, after the filters of the profile, as in k8s_get.
 
     Returns:
         The row with raw, or the row as it is if raw is None.
 
     Raises:
         Nothing."""
-    return row if raw is None else dict(row, raw=api_object(raw, redact))
+    return row if raw is None else dict(row, raw=filtered(filters, "k8s_object", raw))
 
 
-def event_row(e: Event, redact: bool) -> dict[str, Any]:
-    """Get the fields of an event that tell what happened. redact is the field redact of the profile.
+def file_row(found: FileContent, filters: tuple[Filter, ...]) -> dict[str, Any]:
+    """Make the answer of node_file and node_file_sudo: the file after the filters of the profile. The
+    filters get path, text and truncated. The path is the path that the agent gave (FileContent.path).
+
+    Returns:
+        truncated and text. The answer has no path.
+
+    Raises:
+        Nothing."""
+    data = {"path": found.path, "text": found.text, "truncated": found.truncated}
+    out = filtered(filters, "file", data)
+    return {"truncated": out["truncated"], "text": out["text"]}
+
+
+def event_row(e: Event, filters: tuple[Filter, ...]) -> dict[str, Any]:
+    """Get the fields of an event that tell what happened. filters are the filters of the profile.
 
     Returns:
         The time, the type, the reason, the object, the message and the count. raw: the API object as in
@@ -138,7 +153,7 @@ def event_row(e: Event, redact: bool) -> dict[str, Any]:
         "message": e.message,
         "count": e.count,
     }
-    return api_row(row, e.raw, redact)
+    return api_row(row, e.raw, filters)
 
 
 def workload_row(w: Workload) -> dict[str, Any]:
@@ -186,9 +201,9 @@ def local_time(text: str) -> datetime.datetime:
     return found
 
 
-def node_row(n: K8sNode, redact: bool) -> dict[str, Any]:
-    """Get the fields of a Node object that tell its health, from the typed fields of K8sNode. redact is the
-    field redact of the profile.
+def node_row(n: K8sNode, filters: tuple[Filter, ...]) -> dict[str, Any]:
+    """Get the fields of a Node object that tell its health, from the typed fields of K8sNode. filters are
+    the filters of the profile.
 
     Returns:
         The name, the conditions, unschedulable, the taints, allocatable and the versions. A missing
@@ -207,7 +222,7 @@ def node_row(n: K8sNode, redact: bool) -> dict[str, Any]:
         "os": n.os_image,
         "runtime": n.container_runtime,
     }
-    return api_row(row, n.raw, redact)
+    return api_row(row, n.raw, filters)
 
 
 def nft_chain_row(c: NftChain) -> dict[str, Any]:

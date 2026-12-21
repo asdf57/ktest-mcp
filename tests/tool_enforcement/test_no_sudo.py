@@ -2,12 +2,13 @@
 
 - No module of the package passes sudo= with a value other than the constant False to a call, except the
   EXEMPT modules. A new module is in the check automatically.
-- The profiles read and diagnose do not have PrivilegedReadTools."""
+- The profiles read and diagnose do not have PrivilegedReadTools, and remove the secrets (filters/)."""
 
 import ast
 import pathlib
 import unittest
 
+from ktest_mcp.filters import files, k8s
 from ktest_mcp.profiles import PROFILES
 from ktest_mcp.tools.privileged_read import PrivilegedReadTools
 
@@ -50,7 +51,8 @@ class NoSudoTest(unittest.TestCase):
     def test_read_and_diagnose_have_no_privileged_read(self) -> None:
         for name in ("read", "diagnose"):
             self.assertNotIn(PrivilegedReadTools, PROFILES[name].tools, name)
-            self.assertTrue(PROFILES[name].redact, name)
+            self.assertIn(k8s.FILTER_SECRETS, PROFILES[name].filters, name)
+            self.assertIn(files.FILTER_SECRETS, PROFILES[name].filters, name)
 
     def test_the_check_finds_sudo(self) -> None:
         self.assertEqual(sudo_calls("ask(n.file, p, sudo=True)\n"), [1])

@@ -20,7 +20,7 @@ A profile has these settings:
 | `tools` | The tool classes. ktest-mcp decides which methods of ktest-api an agent can reach. |
 | `limits` | A `ktest_api.Limits`. ktest-mcp holds the values. ktest-api enforces them. |
 | `bounds` | A `Bounds`: the most data of one answer of a tool (see [The bounds](#the-bounds)). ktest-mcp holds and applies them. |
-| `redact` | `True`: the tools remove the secret values from the answers (see [Redaction](#redaction)). `False`: the answers are as the source gives them. |
+| `filters` | The filters of each answer, in order (see [The filters](#the-filters)). `()`: the answers are as ktest-api gives them. |
 | `rate_limit` | The most calls of each tool in each minute (a sliding window of 60 seconds). `None` is no limit. |
 
 A call that `limits` refuses raises `ktest_api.Refused`.
@@ -62,7 +62,7 @@ There are three profiles:
 | `bounds.page_bytes` | 20000 | 20000 |
 | `bounds.object_bytes` | 60000 | 60000 |
 | `bounds.cache_bytes` | 32 MiB (33554432) | 32 MiB (33554432) |
-| `redact` | `True` | `True` |
+| `filters` | `k8s.managed_fields`, `k8s.secrets`, `files.secrets` | the same |
 | `rate_limit` | 60 | 60 |
 
 ### Read-only
@@ -80,7 +80,7 @@ The client allows two proxy requests of the kubelet of a node:
 
 - `privileged-read` has the read tools and `node_file_sudo` (`PrivilegedReadTools`).
 - `node_file_sudo` reads a file as root, through sudo.
-- `redact` is `False`: the answers hold the secret values and the key material.
+- `filters` has only `k8s.managed_fields`: the answers hold the secret values and the key material.
 - Give this profile only to an agent that may read the keys of the cluster.
 
 Its other settings are the same as in `read`:
@@ -110,25 +110,44 @@ No profile allows these paths:
 - `/etc/shadow`,
 - `/etc/sudoers` and `/etc/sudoers.d/*`.
 
-## Redaction
+## The filters
 
-The field `redact` of a profile decides if the tools remove the secret values.
+The field `filters` of a profile holds the filters of each answer, in order.
+A filter removes data from an answer before the agent gets it.
+The code is in `src/ktest_mcp/filters/`.
 
-Each profile removes `metadata.managedFields` from a Kubernetes object.
-It is noise, not a secret.
+Each filter has a kind: the data that it changes.
 
-With `redact=True` (`read`, `diagnose`):
+- `k8s_object`: a Kubernetes object.
+  `k8s_get`, `k8s_list`, and `raw` of `include_raw` (`k8s_events`, `k8s_nodes`, `k8s_pods`).
+- `file`: the content of a file. `node_file` and `node_file_sudo`.
 
-- `k8s_get`, `k8s_list` and `include_raw` remove the values in [Removed values](hardening.md#removed-values).
-- `node_file` and `node_file_sudo` remove the key material of a file:
-  - A kubeconfig (a path that matches `/etc/kubernetes/*.conf`):
-    the value of each `client-key-data` and `token` under `users[].user` becomes `<removed>`.
-    The rest stays. The answer is the kubeconfig as YAML text.
-  - A kubeconfig that is not valid YAML becomes `<removed>`.
-  - A file whose name ends with `.key` becomes `<removed>`.
-  - `truncated` stays as ktest-api gives it.
+The filters:
 
-With `redact=False` (`privileged-read`), the answers are as the source gives them.
+| Filter | Kind | `read` | `diagnose` | `privileged-read` |
+|--------|------|--------|------------|-------------------|
+| `k8s.managed_fields` (`k8s.FILTER_MANAGED_FIELDS`) | `k8s_object` | yes | yes | yes |
+| `k8s.secrets` (`k8s.FILTER_SECRETS`) | `k8s_object` | yes | yes | no |
+| `files.secrets` (`files.FILTER_SECRETS`) | `file` | yes | yes | no |
+
+`k8s.managed_fields` removes `metadata.managedFields`. It is noise, not a secret.
+
+`k8s.secrets` removes the values in [Removed values](hardening.md#removed-values).
+
+`files.secrets` removes the key material of a file:
+
+- A kubeconfig (a path that matches `/etc/kubernetes/*.conf`):
+  the value of each `client-key-data` and `token` under `users[].user` becomes `<removed>`.
+  The rest stays. The answer is the kubeconfig as YAML text.
+- A kubeconfig that is not valid YAML, or is not a mapping, becomes `<removed>`.
+- A file whose name ends with `.key` becomes `<removed>`.
+- `truncated` stays as ktest-api gives it.
+
+The profile `privileged-read` has only `k8s.managed_fields`.
+Its answers hold the secret values and the key material.
+
+`node_sandboxes` does not use the filters of the profile.
+It removes the annotation `kubectl.kubernetes.io/last-applied-configuration` in each profile.
 
 ## The allowed file paths
 

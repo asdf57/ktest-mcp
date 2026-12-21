@@ -157,7 +157,7 @@ The query has fixed settings:
 - ktest-api checks the path and its real path (`realpath -e`, also under sudo).
 - The read is `sudo -n -- head -c <file_bytes + 1> -- <real path>`.
 - The answer has `truncated` and `text`, as for `node_file`. A missing file gives `null`.
-- The profile `privileged-read` does not redact: the answer is the file as it is.
+- The profile `privileged-read` has no file filter: the answer is the file as it is.
 
 For the paths, see [The profile privileged-read](profiles.md#the-profile-privileged-read).
 

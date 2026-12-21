@@ -27,9 +27,10 @@ The rules for each tool:
 - Only tools/probe.py sends a probe or a DNS query.
 - Only tools/privileged_read.py passes sudo=True to ktest-api.
 - Each call of ktest-api that can return much data gets its size from bound().
+- Each Kubernetes object and each file goes through filtered() with the filters of the profile (filters/).
 
 The static checks in tests/tool_enforcement/ (test_no_run.py, test_no_probe.py, test_no_sudo.py,
-test_bounds.py) scan each
+test_bounds.py, test_filters.py) scan each
 module of ktest_mcp, except a short EXEMPT list in each test with the reason for each entry. A new module is in the
 scan automatically."""
 

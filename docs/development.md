@@ -27,16 +27,29 @@ Each module in `tools/` holds one toolset and nothing else. Put a shared helper 
 - a module in `tools/` holds more than its toolset,
 - no profile has a toolset.
 
+`tests/tool_enforcement/test_filters.py` fails if a tool gives a Kubernetes object or a file without `filtered()`.
+See [The filter pipeline](hardening.md#the-filter-pipeline).
+
 ## Add a profile
 
 1. Add an entry to `PROFILES` in `profiles.py`: the name and a `Profile`.
 2. Give each field of `Profile`, `Limits` and `Bounds`. They have no defaults.
 3. Select the toolsets in `tools=`.
 4. Keep `read_only=True` in `Limits`, unless a toolset of the profile must write.
-5. Set `redact`. `True` removes the secret values from the answers. See [Redaction](profiles.md#redaction).
+5. Set `filters`: the filters of each answer, in order. See [The filters](profiles.md#the-filters).
 6. Start the server with `--profile <name>`.
 
 For the settings of a profile, see [Profiles](profiles.md).
+
+## Add a filter
+
+1. Write a function that changes the data in place. Put it in `filters/k8s.py` or `filters/files.py`.
+2. Add a constant `FILTER_<NAME> = Filter("<module>.<name>", <kind>, <function>)`.
+3. Write in a comment exactly what the filter removes.
+4. Add the constant to `filters=` of each profile that must have it.
+5. Add a test of the filter to `tests/tool_enforcement/test_filters.py`.
+
+`test_filters.py` fails if a filter is in no profile.
 
 ## Layout
 
@@ -52,7 +65,10 @@ The layout of `src/ktest_mcp/`:
 - `utils.py`: the parts that the toolsets share: `ask()`, `plain()`, `bound()`, the pod lookup and the parsers.
 - `logs.py`: the log search of `k8s_logs` and `node_container_logs`.
 - `rows.py`: the JSON row of each ktest-api object.
-- `redact.py`: the kinds of `k8s_get` and `k8s_list`, and the removal of secret values and key material.
+- `kinds.py`: the kinds of `k8s_get` and `k8s_list`, and their apiVersion.
+- `filters/`: the filters of the answers and the pipeline `filtered()`.
+  - `k8s.py`: the filters of a Kubernetes object.
+  - `files.py`: the filters of the content of a file.
 - `limits.py`: the limits that ktest-mcp enforces itself: the rate limit, and the lock of each node of a probe.
 - `http.py`: the HTTP mode: the address, the token, and the Host and Origin checks.
 
