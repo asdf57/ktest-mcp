@@ -54,7 +54,7 @@ SUDO = ["sudo", "-n", "--"]
 JOURNAL = ["journalctl", "-o", "json", "--no-pager", "--output-fields=MESSAGE,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER"]
 CLOCK = [["date", "+%s.%N"], ["cat", "/proc/uptime"]]
 PS = ["ps", "-eo", "pid=,ppid=,etimes=,stat=,comm:15=,args="]
-READ_FILE = ["timeout", "-k", "2", "10.000", "head", "-c", "65537", "--"]
+READ_FILE = ["timeout", "-k", "2", "30.000", "head", "-c", "65537", "--"]
 KERNEL_PROBLEMS = (
     "blocked for more than|hung_task|Out of memory|oom-kill|Killed process|Oops|BUG:|soft lockup|hard LOCKUP|"
     "Call Trace|segfault|I/O error|EXT4-fs error|XFS.*error|nf_conntrack: table full|NETDEV WATCHDOG"
@@ -229,7 +229,7 @@ class ProfileTest(unittest.TestCase):
             (65536, 500, 1000, 1 << 20, 30),
         )
         self.assertIn("/var/log/*", limits.allowed_file_paths or ())
-        self.assertEqual((READ.file_timeout, READ.ci_log_bytes), (10, 200_000_000))
+        self.assertEqual(READ.ci_log_bytes, 200_000_000)
         self.assertIn("/etc/kubernetes/pki/ca.crt", limits.allowed_certificate_paths or ())
 
     def test_each_profile_gives_each_field(self) -> None:
@@ -469,9 +469,7 @@ class ServerTest(unittest.TestCase):
             api = mock.Mock()
             api.node.return_value.name = "w1"
             texts = {"/proc/meminfo": meminfo, "/proc/loadavg": loadavg}
-            api.node.return_value.file.side_effect = lambda path, timeout, t=texts: FileContent(
-                path, t.get(path, ""), False
-            )
+            api.node.return_value.file.side_effect = lambda path, t=texts: FileContent(path, t.get(path, ""), False)
             with self.subTest(meminfo=meminfo, loadavg=loadavg):
                 with self.assertRaisesRegex(ToolError, why) as caught:
                     ReadTools(api, READ).node_resources("w1")

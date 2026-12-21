@@ -8,7 +8,7 @@ A profile holds each setting that decides what an agent may touch, and how much.
 A profile has two parts:
 - limits: a ktest_api.Limits. ktest-api enforces it: the Kubernetes requests, the file reads, the
   certificate reads, the sizes and the times. The permissions of the SSH user are a second limit of the file reads.
-- tools, rate_limit, file_timeout and ci_log_bytes: ktest-mcp uses them.
+- tools, rate_limit and ci_log_bytes: ktest-mcp uses them.
   tools decides which methods of ktest-api an agent can reach.
 
 No tool reaches node.run(): ktest-api cannot judge an arbitrary command.
@@ -32,7 +32,6 @@ class Profile:
     tools: tuple[type, ...]  # the tool classes
     limits: Limits  # the guards that ktest-api enforces
     rate_limit: int | None  # the most calls of each tool in each minute; None: no limit
-    file_timeout: float  # seconds for one read of node_file: the node ends a read that blocks (a FIFO)
     ci_log_bytes: int  # ci_build_log stops reading a build log after this many bytes
 
 
@@ -107,7 +106,6 @@ PROFILES: dict[str, Profile] = {
             max_seconds=30,
         ),
         rate_limit=None,
-        file_timeout=10,
         ci_log_bytes=200_000_000,
     ),
 }

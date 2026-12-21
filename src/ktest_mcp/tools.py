@@ -78,15 +78,15 @@ def parse_loadavg(node: str, text: str) -> dict[str, str]:
     return {"1m": words[0], "5m": words[1], "15m": words[2], "running/total": words[3]}
 
 
-def file_text(node: Node, path: str, timeout: float) -> str | None:
-    """Read a file for a tool with node.file(), in timeout seconds.
+def file_text(node: Node, path: str) -> str | None:
+    """Read a file for a tool with node.file(). The read ends after the max_seconds of the profile.
 
     Returns:
         The text of the file, or None if the file does not exist.
 
     Raises:
         ToolError: node.file() raises a ktest_api.Error (for example Refused)."""
-    found = ask(node.file, path, timeout=timeout)
+    found = ask(node.file, path)
     return found.text if found is not None else None
 
 
@@ -193,7 +193,7 @@ class ReadTools:
           /var/log/*, /proc/sys/net/ipv4/ip_forward, /sys/class/net/*). The real path of a symlink must also match.
         - The tool reads as the SSH user, without sudo.
         - The answer has at most the max_file_bytes of the profile. truncated tells if the file is longer.
-        - A read that does not end in the file_timeout of the profile (a FIFO) fails.
+        - A read that does not end in the max_seconds of the profile (a FIFO) fails.
 
         Returns:
             exists=false if the file does not exist. Else exists=true, truncated and the content.
@@ -202,7 +202,7 @@ class ReadTools:
             ToolError: the node is not in the site; the profile refuses the path or its real path; the node
                 refuses the read (permission denied); the path is not a file that head can read. A failure
                 of ktest-api (SSH, the time) also gives a ToolError with its message."""
-        found = ask(self._node(node).file, path, timeout=self.profile.file_timeout)
+        found = ask(self._node(node).file, path)
         if found is None:
             return {"exists": False}
         return {"exists": True, "truncated": found.truncated, "content": found.text}
@@ -275,15 +275,15 @@ class ReadTools:
             ToolError: the node is not in the site, or /proc/meminfo or /proc/loadavg has a wrong form. A
                 failure of ktest-api (SSH, a command, the API, the time) also gives a ToolError with its
                 message."""
-        n, t = self._node(node), self.profile.file_timeout
-        mem = ask(parse_meminfo, n.name, file_text(n, "/proc/meminfo", t) or "")
-        load = ask(parse_loadavg, n.name, file_text(n, "/proc/loadavg", t) or "")
+        n = self._node(node)
+        mem = ask(parse_meminfo, n.name, file_text(n, "/proc/meminfo") or "")
+        load = ask(parse_loadavg, n.name, file_text(n, "/proc/loadavg") or "")
         keys = ("MemTotal", "MemAvailable", "Cached", "SwapTotal", "SwapFree")
         return {
             "memory_mib": {k: mem.get(k) for k in keys},
             "load": load,
-            "cpus_online": (file_text(n, "/sys/devices/system/cpu/online", t) or "").strip(),
-            "pressure": {x: file_text(n, f"/proc/pressure/{x}", t) for x in PRESSURE},
+            "cpus_online": (file_text(n, "/sys/devices/system/cpu/online") or "").strip(),
+            "pressure": {x: file_text(n, f"/proc/pressure/{x}") for x in PRESSURE},
         }
 
     def node_filesystems(self, node: str, pseudo: bool = False) -> list[dict[str, Any]]:

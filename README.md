@@ -128,7 +128,6 @@ A profile has these settings:
 - `limits`: a `ktest_api.Limits`. ktest-mcp holds the values. ktest-api enforces them.
   A refused call raises `ktest_api.Refused`, and nothing goes to the node or to the API.
 - `rate_limit`: the most calls of each tool in each minute (a sliding window of 60 seconds). `None` is no limit.
-- `file_timeout`: the most seconds for one read of `node_file`. The node ends a read that blocks (a FIFO).
 - `ci_log_bytes`: the most bytes of a build log that `ci_build_log` reads.
 
 ### The profile `read`
@@ -148,7 +147,6 @@ Today `read` is the only profile.
 | `limits.max_log_bytes` | 1 MiB |
 | `limits.max_seconds` | 30 |
 | `rate_limit` | `None` (no rate limit) |
-| `file_timeout` | 10 seconds |
 | `ci_log_bytes` | 200 MB (200000000) |
 
 With `read_only`, the Kubernetes client refuses each request that is not a GET.
@@ -562,7 +560,8 @@ See [Checked values](https://github.com/asdf57/ktest-api/blob/main/docs/values.m
 - ktest-api resolves the path with `realpath -e -- <path>`. The real path must also match a pattern.
 - Thus `/sys/class/net/eth0/device/config` (a symlink to a PCI device) is refused.
 - The list is narrow: some reads under `/proc` and `/sys` have side effects (an automount, a new device).
-- The read is `timeout -k 2 <file_timeout> head -c <max_file_bytes + 1> -- <path>`.
+- The read is `timeout -k 2 <max_seconds> head -c <max_file_bytes + 1> -- <path>`.
+- `node_file` gives no timeout. ktest-api uses the smaller of its default (60 s) and `max_seconds` (30 s in `read`).
 - Thus the node ends a read that blocks (a FIFO).
 - The permissions of the SSH user are the other limit.
 
