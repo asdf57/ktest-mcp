@@ -42,8 +42,9 @@ HEADER = ("count", "page", "pages", "cursor", "truncated", "hint", "fetched_at")
 # The tools whose newest data is at the end: their first reply is the last page.
 NEWEST_FIRST = ("k8s_logs", "node_container_logs", "node_journal", "node_kernel_problems", "k8s_events", "ci_build_log")
 
-# The arguments of each tool that make its answer smaller. A tool that is not here has no filter.
-FILTERS: dict[str, tuple[str, ...]] = {
+# The arguments of each tool that narrow its answer (the line "Narrow with:" of its docstring). A tool that is not
+# here has no arguments that narrow it.
+NARROW: dict[str, tuple[str, ...]] = {
     "node_journal": ("units", "match", "boot", "since", "until", "priority", "kernel", "tail"),
     "node_kernel_problems": ("boot", "tail"),
     "node_processes": ("name",),
@@ -75,7 +76,7 @@ LOG_TRUNCATED = (
     "with until or match, the scan stopped before the end of the log: give a later since"
 )
 # The hint of a tool for truncated: true. Each other tool gets TRUNCATED.
-TRUNCATED = "truncated: the source has more; narrow the filters"
+TRUNCATED = "truncated: the source has more; give narrowing arguments"
 TRUNCATED_HINTS = {
     "k8s_logs": LOG_TRUNCATED,
     "node_container_logs": LOG_TRUNCATED,
@@ -179,8 +180,8 @@ def groups(sizes: list[int], budget: int, gap: int, newest_first: bool) -> list[
 
 def narrow(tool: str) -> str:
     """Returns the words that tell how to make the answer of a tool smaller. Raises nothing."""
-    filters = FILTERS.get(tool)
-    return f"narrow with {', '.join(filters)}" if filters else "the tool has no filters"
+    names = NARROW.get(tool)
+    return f"narrow with {', '.join(names)}" if names else "the tool has no arguments that narrow it"
 
 
 def hint(tool: str, truncated: bool, tail: Any, count: int) -> str:
@@ -193,8 +194,8 @@ def hint(tool: str, truncated: bool, tail: Any, count: int) -> str:
         Nothing."""
     if tool == "k8s_events":
         parts = ["Narrow with namespace, object_name or warnings_only first; or call result_page(cursor, page)"]
-    elif tool in FILTERS:
-        parts = [f"Narrow with {', '.join(FILTERS[tool])} first; or call result_page(cursor, page)"]
+    elif tool in NARROW:
+        parts = [f"Narrow with {', '.join(NARROW[tool])} first; or call result_page(cursor, page)"]
     else:
         parts = ["Call result_page(cursor, page) for another page"]
     if truncated:
@@ -243,8 +244,8 @@ class Pager:
 
         Raises:
             ToolError: an item, or an answer without items or text, is larger than object_bytes; the answer
-                is larger than cache_bytes. The message names the filters of the tool, except for an answer
-                without items or text."""
+                is larger than cache_bytes. The message names the narrowing arguments of the tool, except for an
+                answer without items or text."""
         text = encode(value)
         total = size(text)
         if total <= self.bounds.page_bytes:

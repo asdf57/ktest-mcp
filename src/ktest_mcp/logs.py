@@ -111,7 +111,7 @@ def log_groups(lines: list[LogLine], match: str, context: int, tail: int) -> lis
 
 
 def log_answer(found: Items[LogLine] | None, q: LogQuery, log_bytes: int) -> dict[str, Any] | None:
-    """Make the answer of k8s_logs and node_container_logs: filter the lines by since and until (to the
+    """Make the answer of k8s_logs and node_container_logs: select the lines by since and until (to the
     microsecond), select the tail or the matches with their context, and cut the text to log_bytes (the
     start stays, as in ci_build_log). Each line starts with its time.
 

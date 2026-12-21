@@ -686,7 +686,7 @@ class LogSearchTest(unittest.TestCase):
         self.search(log("a"), match="a")
         self.assertEqual((self.calls["tail"], self.calls["max_bytes"]), (None, 16_777_216))
 
-    def test_until_is_a_filter_with_lines_out_of_order(self) -> None:
+    def test_until_selects_lines_out_of_order(self) -> None:
         lines = log("a", "b", "c", "d")
         late = Items([lines[0], lines[3], lines[1], lines[2]])  # d is after until, and b and c come after d
         out = self.search(late, until="2026-12-20T10:00:02+00:00")
@@ -1081,7 +1081,7 @@ class LimitTest(unittest.TestCase):
         )
         self.assertIsNone(read.node_iptables("n1", "NOSUCH"))  # "not there" is null
 
-    def test_node_containers_filters_by_pod_and_name(self) -> None:
+    def test_node_containers_narrows_by_pod_and_name(self) -> None:
         api = no_nodes()
         rows = [
             Container("c1", "app", "s1", "p1", "ns", "u1", "img", "ref", "running", 1.0, 0, {}, {}),

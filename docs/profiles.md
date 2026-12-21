@@ -271,10 +271,10 @@ The tools give the bound to ktest-api as a size parameter, so less data comes fr
 
 ### The bound of each tool
 
-The column Filters is the line "Filters:" of the tool description. The hints of the pages use it.
+The column "Narrow with" is the line "Narrow with:" of the tool description. The hints of the pages use it.
 
-| Tool | Size argument | Bound (`Bounds`) | Filters |
-|------|---------------|------------------|---------|
+| Tool | Size argument | Bound (`Bounds`) | Narrow with |
+|------|---------------|------------------|-------------|
 | `node_journal` | `tail` | `journal_entries` | `units`, `match`, `boot`, `since`, `until`, `priority`, `kernel`, `tail` |
 | `node_kernel_problems` | `tail` | `journal_entries` | `boot`, `tail` |
 | `node_file` | - | `file_bytes` | - |
@@ -346,7 +346,7 @@ With `until` or `match`, the tool scans:
 
 - The source sends at most `log_scan_bytes` from `since` on. It gets no `tail`.
 - Without `since`, the scan starts at the start of the log. Thus a large log can hide its newest matches.
-- The tool filters `since` and `until`. `until` is a filter: it never stops the read.
+- The tool selects the lines by `since` and `until`. `until` never stops the read.
 - The tool keeps the newest `tail` lines (with `match`: the newest `tail` matches).
 - The tool cuts the text to `log_bytes` and keeps its start, as `ci_build_log` does.
 

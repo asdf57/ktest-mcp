@@ -11,7 +11,7 @@ from _fake import SiteTestCase
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 
-from ktest_mcp.pages import FILTERS, HEADER, NEWEST_FIRST, PAGE_TOOL, Pager, encode, size
+from ktest_mcp.pages import HEADER, NARROW, NEWEST_FIRST, PAGE_TOOL, Pager, encode, size
 from ktest_mcp.profiles import PROFILES
 from ktest_mcp.server import CURSOR_CHARS, build
 from ktest_mcp.tools.read import ReadTools
@@ -81,19 +81,19 @@ class ItemsTest(unittest.TestCase):
         pages = all_pages(p, reply.cursor, reply.pages)
         self.assertEqual([x["items"] for x in pages], [["a" * 700], ["b"], ["c" * 700]])
 
-    def test_an_item_over_object_bytes_names_the_filters(self) -> None:
+    def test_an_item_over_object_bytes_names_the_narrowing_arguments(self) -> None:
         with self.assertRaisesRegex(
             ToolError, "k8s_list: an item is larger than the bound object_bytes .* narrow with"
         ):
             pager().reply("k8s_list", {"items": ["x" * 1100]})
-        with self.assertRaisesRegex(ToolError, "node_units: .*the tool has no filters"):
+        with self.assertRaisesRegex(ToolError, "node_units: .*the tool has no arguments that narrow it"):
             pager().reply("node_units", {"items": ["x" * 1100]})
 
     def test_an_object_over_object_bytes(self) -> None:
         with self.assertRaisesRegex(ToolError, "k8s_get: the object is larger than the bound object_bytes"):
             pager().reply("k8s_get", {"spec": "x" * 1100})
 
-    def test_an_answer_over_cache_bytes_names_the_filters(self) -> None:
+    def test_an_answer_over_cache_bytes_names_the_narrowing_arguments(self) -> None:
         with self.assertRaisesRegex(
             ToolError, "k8s_pods: the answer is larger than the bound cache_bytes.*label_selector"
         ):
@@ -155,7 +155,7 @@ class HintTest(unittest.TestCase):
         wanted = "Narrow with namespace, object_name or warnings_only first; or call result_page(cursor, page)"
         self.assertEqual(events, wanted)
         cut = self.hint("k8s_list", {"truncated": True, "items": many})
-        self.assertIn("truncated: the source has more; narrow the filters", cut)
+        self.assertIn("truncated: the source has more; give narrowing arguments", cut)
         text = "x\n" * 300
         logs = self.hint("k8s_logs", {"tail": 300, "truncated": True, "text": text})
         self.assertIn("the newest lines are missing: give a smaller tail", logs)
@@ -163,11 +163,11 @@ class HintTest(unittest.TestCase):
         ci = self.hint("ci_build_log", {"tail": 5, "truncated": True, "text": text})
         self.assertIn("the log is longer than the bound; these lines are not the end of the build", ci)
 
-    def test_each_filter_is_a_parameter_named_in_the_docstring(self) -> None:
-        for tool, filters in FILTERS.items():
+    def test_each_narrowing_argument_is_a_parameter_named_in_the_docstring(self) -> None:
+        for tool, names in NARROW.items():
             fn = getattr(ReadTools, tool)
-            self.assertLessEqual(set(filters), set(inspect.signature(fn).parameters), tool)
-            self.assertIn(f"Filters: {', '.join(filters)}.", fn.__doc__ or "", tool)
+            self.assertLessEqual(set(names), set(inspect.signature(fn).parameters), tool)
+            self.assertIn(f"Narrow with: {', '.join(names)}.", fn.__doc__ or "", tool)
 
 
 class CacheTest(unittest.TestCase):

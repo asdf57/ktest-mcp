@@ -83,7 +83,7 @@ INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a 
 Answers:
 - An answer is null ("not there"), a small object, or an object with items (a list) or text (a str).
 - A large answer comes in pages. A page has count, page, pages, cursor, truncated, hint and fetched_at,
-  and one slice of items or text. Read hint first: narrow the filters, or call result_page(cursor, page).
+  and one slice of items or text. Read hint first: give narrowing arguments, or call result_page(cursor, page).
 - The logs, the build log, the journal, the kernel problems and the events start on the last page: the newest
   data.
 - truncated: true tells that the source has more data than the answer. The hint tells what to do.
