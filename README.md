@@ -823,12 +823,12 @@ No tool reaches `node.run()`, `netns.run()`, or another arbitrary command. This 
 
 ### The rule: probes only in `diagnose`
 
-A probe sends test packets. Only the probe tools (`ProbeTools`, `src/ktest_mcp/probe.py`) send one.
+A probe sends test packets. Only the probe tools (`ProbeTools`, `src/ktest_mcp/tools/probe.py`) send one.
 
 `tests/test_no_probe.py` enforces the rule. It fails if:
 
-- a method of `ReadTools` uses `probe`, `Target`, `net` or `ProbeTools`,
-- an attribute `run` in `probe.py` is not the `run()` of a probe (`x.probe(...).run`).
+- a file in `tools/` other than `probe.py` uses `probe`, `dns`, `Target`, `net` or `ProbeTools`,
+- an attribute `run` in `tools/probe.py` is not the `run()` of a probe (`x.probe(...).run`).
 
 ### The line between ktest-api and ktest-mcp
 
@@ -1103,11 +1103,14 @@ ktest-mcp uses only the public API of ktest-api.
 
 The layout of `src/ktest_mcp/`:
 
-- `server.py`: the command line, the server with its audit line, and `main`.
+- `server.py`: the command line, the server with its audit line, the instructions for the agent, and `main`.
 - `profiles.py`: the profiles (`Profile`, `PROFILES`) and the allowed file paths.
-- `tools.py`: the read tools (`ReadTools`) and the instructions for the agent.
 - `pages.py`: the pages of a large answer (`Pager`) and the tool `result_page`.
-- `probe.py`: the probe tools (`ProbeTools`) of the profile `diagnose`.
+- `tools/`: the tools. The static checks scan each file in it.
+  - `read.py`: the read tools (`ReadTools`).
+  - `probe.py`: the probe tools (`ProbeTools`) of the profile `diagnose`.
+  - `rows.py`: the JSON row of each ktest-api object.
+  - `common.py`: the parts that the tools share: `ask()`, `plain()`, `bound()` and the parsers.
 - `redact.py`: the kinds of `k8s_get` and `k8s_list`, and the removal of secret values.
 - `limits.py`: the limits that ktest-mcp enforces itself: the rate limit and the lock of each node.
 - `http.py`: the HTTP mode: the address, the token, and the Host and Origin checks.

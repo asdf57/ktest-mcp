@@ -14,7 +14,7 @@ from mcp.types import CallToolResult, TextContent
 from ktest_mcp.pages import FILTERS, HEADER, NEWEST_FIRST, PAGE_TOOL, Pager, encode, size
 from ktest_mcp.profiles import PROFILES
 from ktest_mcp.server import CURSOR_CHARS, build
-from ktest_mcp.tools import ReadTools
+from ktest_mcp.tools.read import ReadTools
 
 READ = PROFILES["read"]
 SMALL = dataclasses.replace(READ.bounds, page_bytes=600, object_bytes=1000, cache_bytes=100_000)

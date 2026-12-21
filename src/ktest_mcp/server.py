@@ -44,10 +44,46 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from .http import http_address, http_app, loopback, read_token
 from .limits import NodeLocks, RateLimit
 from .pages import PAGE_TOOL, Pager, Reply
-from .probe import ProbeTools, probe_nodes
 from .profiles import PROFILES, Profile
 from .stdio import run_stdio
-from .tools import INSTRUCTIONS, ReadTools, tool_names
+from .tools.common import tool_names
+from .tools.probe import ProbeTools, probe_nodes
+from .tools.read import ReadTools
+
+INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a site. Start with nodes.
+- Services, their state and their start order: node_units (the times are seconds since the boot).
+- Processes, their state and command line: node_processes.
+- Logs: node_journal for systemd units, kernel=true for the kernel (dmesg), boot=-1 for the boot before;
+  k8s_logs for a pod, previous=true for the container before a restart. A search in a log (k8s_logs,
+  node_container_logs, node_journal): match, and since/until; context gives the lines around a match.
+- First checks: k8s_nodes and k8s_events for the cluster; node_kernel_problems, node_journal_boots, node_resources,
+  node_filesystems and node_certificates for a node. Times are Unix seconds unless a tool tells else.
+- Network: node_interfaces, node_link (one interface, VXLAN settings), node_routes, node_route_rules, node_sockets,
+  node_neighbors, node_fdb (VXLAN and bridge FDB), node_iptables_chains, then node_iptables for the rules of a chain;
+  node_nftables_chains, then node_nftables for nftables. Drops and errors of an interface: node_link_stats.
+  NICs, drivers and firmware: node_devices.
+- The host: node_facts (OS, kernel, CPUs, memory, uptime, clock sync), node_kernel_cmdline, node_packages, and
+  node_apt_history (what apt installed, upgraded or removed, and when).
+- Containers without the API: node_containers, node_container_logs (the ID of node_containers), node_sandboxes,
+  node_images.
+- Resource use: k8s_top_nodes and k8s_top_pods (from the kubelet, no metrics-server needed).
+- The API server: k8s_health (readyz and livez checks). The kubelet of a node: k8s_kubelet_config.
+- Rollouts and where the pods can run: k8s_workloads (node_selector), k8s_pods (owner, node_selector, tolerations).
+- A Service and its endpoints: k8s_service_endpoints.
+- One systemd unit: node_unit. The kernel: node_conntrack (a full table drops packets), node_modules,
+  node_sysctls (the values of sysctls; node_file also reads one).
+- Probes (only in the profile diagnose): pod_probe (reachability, loss, round trip, MTU) and pod_path (the
+  interface out and the interfaces where the packets arrive) between two pods. pod_dns: one DNS query from a pod.
+- Objects: k8s_pods, k8s_get, k8s_list (a fixed list of kinds, no Secrets; env values and ConfigMap data are
+  removed). Files and sysctls: node_file (in the paths of the profile).
+- CI: ci_builds gives the builds of a Concourse job, ci_build_log the log of a build, if the server has a Concourse.
+Answers:
+- An answer is null ("not there"), a small object, or an object with items (a list) or text (a str).
+- A large answer comes in pages. A page has count, page, pages, cursor, truncated, hint and fetched_at,
+  and one slice of items or text. Read hint first: narrow the filters, or call result_page(cursor, page).
+- The logs, the journal, the kernel problems and the events start on the last page: the newest data.
+- truncated: true tells that the source has more data than the answer. The hint tells what to do.
+- A cursor lives in this server process until newer answers push it out. Then call the tool again."""
 
 log = logging.getLogger("ktest_mcp")
 

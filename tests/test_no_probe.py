@@ -1,19 +1,19 @@
 """The rules of the probe tools. A probe sends test packets: only the profile diagnose has it.
 
-- No method of ReadTools sends a probe or a DNS query: the profile read has no probe.
-- Each run() in probe.py is the run() of a probe: x.probe(...).run. No other command runs there."""
+- No file in tools/ except probe.py sends a probe or a DNS query: the profile read has no probe.
+  A new file in tools/ is in the check automatically.
+- Each run() in tools/probe.py is the run() of a probe: x.probe(...).run. No other command runs there."""
 
 import ast
-import inspect
 import pathlib
-import textwrap
 import unittest
 
-from ktest_mcp import probe
-from ktest_mcp.probe import ProbeTools
-from ktest_mcp.tools import ReadTools, tool_names
+from ktest_mcp.tools import probe
+from ktest_mcp.tools.common import tool_names
+from ktest_mcp.tools.probe import ProbeTools
 
 SRC = pathlib.Path(__file__).parent.parent / "src" / "ktest_mcp"
+TOOLS = SRC / "tools"
 
 
 def probe_uses(source: str) -> list[int]:
@@ -42,12 +42,14 @@ def runs_that_are_not_probes(source: str) -> list[int]:
 
 
 class NoProbeTest(unittest.TestCase):
-    def test_no_read_tool_sends_a_probe(self) -> None:
-        source = textwrap.dedent(inspect.getsource(ReadTools))
-        self.assertEqual(probe_uses(source), [])
+    def test_no_tool_file_but_probe_py_sends_a_probe(self) -> None:
+        paths = [p for p in sorted(TOOLS.rglob("*.py")) if p.name != "probe.py"]
+        self.assertIn("read.py", [p.name for p in paths])
+        for path in paths:
+            self.assertEqual(probe_uses(path.read_text(encoding="utf-8")), [], path.name)
 
     def test_probe_py_runs_only_probes(self) -> None:
-        source = (SRC / "probe.py").read_text(encoding="utf-8")
+        source = (TOOLS / "probe.py").read_text(encoding="utf-8")
         self.assertEqual(runs_that_are_not_probes(source), [])
         self.assertGreater(
             len([n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Attribute) and n.attr == "run"]), 0

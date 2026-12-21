@@ -1,4 +1,4 @@
-"""The tools: ReadTools (they change nothing). Each public method of a tool class is a tool.
+"""The read tools: ReadTools (they change nothing). Each public method of a tool class is a tool.
 
 A tool calls only methods of ktest-api that run a fixed command or a fixed API request. No tool calls
 node.run() or netns.run(): ktest-api cannot judge an arbitrary command. tests/test_no_run.py fails if one does.
@@ -12,233 +12,52 @@ import dataclasses
 import datetime
 import re
 import time
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Literal, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, Literal
 
 from ktest_api import (
-    Device,
     Error,
-    Event,
-    Interface,
     Items,
-    JSONError,
-    K8sNode,
     LogLine,
-    NftChain,
-    NftRule,
     Node,
-    NodeUsage,
     Platform,
-    ServiceEndpoints,
     Table,
-    Workload,
     concourse,
-    deb,
 )
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .redact import LAST_APPLIED, ReadKind, api_version, redact
+from ..redact import ReadKind, api_version, redact
+from .common import (
+    PRESSURE,
+    PSEUDO_FILESYSTEMS,
+    TOP_SORT,
+    NftFamily,
+    as_dicts,
+    ask,
+    bound,
+    file_text,
+    literal,
+    parse_loadavg,
+    parse_meminfo,
+    percent,
+    plain,
+)
+from .rows import (
+    api_row,
+    apt_row,
+    device_row,
+    event_row,
+    local_time,
+    nft_chain_row,
+    nft_rule_row,
+    node_row,
+    sandbox_row,
+    service_row,
+    top_node_row,
+    workload_row,
+)
 
 if TYPE_CHECKING:
-    from .profiles import Bounds, Profile  # profiles.py imports this module for the tool classes
-
-P = ParamSpec("P")
-R = TypeVar("R")
-
-# Filesystems that node_filesystems leaves out unless pseudo=true: they use no disk.
-PSEUDO_FILESYSTEMS = {"tmpfs", "devtmpfs", "overlay", "squashfs", "nsfs", "efivarfs"}
-
-PRESSURE = ("cpu", "memory", "io")
-
-# The families of nftables: the argument family of node_nftables_chains and node_nftables.
-NftFamily = Literal["ip", "ip6", "inet", "arp", "bridge", "netdev"]
-
-# The field of a row of k8s_top_pods that each value of its argument sort sorts by.
-TOP_SORT = {"cpu": "cpu_cores", "memory": "memory_bytes"}
-
-
-def ask(fn: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
-    """Call a ktest-api method for a tool.
-
-    Returns:
-        The result of fn, as fn returns it.
-
-    Raises:
-        ToolError: fn raises a ktest_api.Error. The agent gets its message. Other exceptions of fn
-            pass through unchanged."""
-    try:
-        return fn(*args, **kwargs)
-    except Error as e:
-        raise ToolError(str(e)) from e
-
-
-def parse_meminfo(node: str, text: str) -> dict[str, int]:
-    """Read /proc/meminfo: "Name:   1234 kB" lines.
-
-    Returns:
-        The values in MiB, by name. An empty text gives {}.
-
-    Raises:
-        JSONError: a line has no colon, or its value is not a number."""
-    found: dict[str, int] = {}
-    for line in text.splitlines():
-        name, sep, value = line.partition(":")
-        words = value.split()
-        if not sep or not words or not words[0].isdigit():
-            raise JSONError(f"{node}: /proc/meminfo: a line of a wrong form: {line[:100]!r}")
-        found[name.strip()] = int(words[0]) // 1024
-    return found
-
-
-def parse_loadavg(node: str, text: str) -> dict[str, str]:
-    """Read /proc/loadavg: "0.10 0.20 0.30 1/234 5678".
-
-    Returns:
-        The load of 1, 5 and 15 minutes, and the running and the total count of tasks.
-
-    Raises:
-        JSONError: the text has fewer than 4 fields."""
-    words = text.split()
-    if len(words) < 4:
-        raise JSONError(f"{node}: /proc/loadavg: a wrong form: {text[:100]!r}")
-    return {"1m": words[0], "5m": words[1], "15m": words[2], "running/total": words[3]}
-
-
-def bound(arg: int | None, ceiling: int, name: str) -> int:
-    """The size for a call of ktest-api: the value of the agent, at most the ceiling (a field of Bounds).
-    No value gives the ceiling.
-
-    Returns:
-        min(arg or ceiling, ceiling).
-
-    Raises:
-        ToolError: arg is less than 1."""
-    if arg is not None and arg < 1:
-        raise ToolError(f"{name} must be 1 or more")
-    return min(arg or ceiling, ceiling)
-
-
-def literal(text: str | None, chars: int, name: str) -> str | None:
-    """Check a free-text argument of the agent: at most `chars` characters.
-
-    Returns:
-        The text as it is, or None for None.
-
-    Raises:
-        ToolError: the text is longer than chars, or it has a NUL character."""
-    if text is not None and len(text) > chars:
-        raise ToolError(f"{name} must have at most {chars} characters")
-    if text is not None and "\x00" in text:
-        raise ToolError(f"{name} must not have a NUL character")
-    return text
-
-
-# The suffixes of a Kubernetes quantity, and their factors.
-QUANTITY_SUFFIXES = {
-    "Ki": 2**10,
-    "Mi": 2**20,
-    "Gi": 2**30,
-    "Ti": 2**40,
-    "Pi": 2**50,
-    "Ei": 2**60,
-    "n": 1e-9,
-    "u": 1e-6,
-    "m": 1e-3,
-    "": 1,
-    "k": 1e3,
-    "M": 1e6,
-    "G": 1e9,
-    "T": 1e12,
-    "P": 1e15,
-    "E": 1e18,
-}
-QUANTITY = re.compile(r"([0-9.]+(?:[eE][+-]?[0-9]+)?)(Ki|Mi|Gi|Ti|Pi|Ei|n|u|m|k|M|G|T|P|E|)")
-
-
-def quantity(text: str | None) -> float | None:
-    """Read a Kubernetes quantity, for example "4", "3800m", "16318472Ki" or "2Gi".
-
-    Returns:
-        The value as a number (cores or bytes), or None if the text is None or not a quantity.
-
-    Raises:
-        Nothing."""
-    match = QUANTITY.fullmatch(text or "")
-    if match is None:
-        return None
-    try:
-        return float(match.group(1)) * QUANTITY_SUFFIXES[match.group(2)]
-    except ValueError:
-        return None
-
-
-def percent(used: float | None, total: float | None) -> int | None:
-    """The part of total that used is, in percent.
-
-    Returns:
-        The rounded percent, or None if a value is None or total is 0.
-
-    Raises:
-        Nothing."""
-    if used is None or not total:
-        return None
-    return round(100 * used / total)
-
-
-def file_text(node: Node, path: str, max_bytes: int) -> str | None:
-    """Read a file for a tool with node.file(), at most max_bytes bytes. The read ends after the max_seconds
-    of the profile.
-
-    Returns:
-        The text of the file, or None if the file does not exist.
-
-    Raises:
-        ToolError: node.file() raises a ktest_api.Error (for example Refused)."""
-    found = ask(node.file, path, max_bytes=max_bytes)
-    return found.text if found is not None else None
-
-
-# The value of plain() for a value that is not plain data: the caller leaves it out.
-SKIP = object()
-
-
-def plain(value: Any) -> Any:
-    """Convert a value to plain data for a tool result. The only serializer of the tools.
-
-    - str, int, float, bool and None stay as they are.
-    - A list or a tuple becomes a list. A dict keeps its str keys.
-    - A dataclass becomes a dict of its fields. The field raw is always left out: a Kubernetes tool adds
-      raw itself, with the values removed (api_row).
-    - Each other value (a back-reference such as Interface.netns, a node or a client) is left out.
-
-    Returns:
-        The plain data, or SKIP if the value is not plain data.
-
-    Raises:
-        Nothing."""
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, (list, tuple)):
-        return [v for v in (plain(i) for i in value) if v is not SKIP]
-    if isinstance(value, dict):
-        pairs = ((k, plain(v)) for k, v in value.items() if isinstance(k, str))
-        return {k: v for k, v in pairs if v is not SKIP}
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        fields = (f.name for f in dataclasses.fields(value) if f.name != "raw")
-        pairs = ((name, plain(getattr(value, name))) for name in fields)
-        return {k: v for k, v in pairs if v is not SKIP}
-    return SKIP
-
-
-def as_dicts(items: list[Any]) -> list[dict[str, Any]]:
-    """Convert dataclass objects to plain dicts with plain().
-
-    Returns:
-        One dict for each item, in the same order.
-
-    Raises:
-        Nothing."""
-    return [plain(i) for i in items]
+    from ..profiles import Bounds, Profile  # profiles.py imports this module for the tool classes
 
 
 class ReadTools:
@@ -1435,265 +1254,3 @@ def log_answer(found: Items[LogLine] | None, q: LogQuery, log_bytes: int) -> dic
 def log_stamp(when: datetime.datetime) -> str:
     """Write the time of a log line: RFC 3339 in UTC, to the microsecond. Returns the text. Raises nothing."""
     return when.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def device_row(device: Device, interfaces: dict[str, Interface]) -> dict[str, Any]:
-    """Get the fields of a device and the driver of each of its interfaces (ethtool -i).
-
-    Returns:
-        The fields of the device, and interfaces: the name and the driver of each interface. The driver is
-        None if the interface is not in interfaces (not in the host network namespace).
-
-    Raises:
-        ToolError: ls or ethtool fails (a ktest_api.Error)."""
-    names = ask(device.interfaces)
-    rows = [
-        {"name": name, "driver": plain(ask(interfaces[name].driver))}
-        if name in interfaces
-        else {"name": name, "driver": None}
-        for name in names
-    ]
-    return dict(plain(device), interfaces=rows)
-
-
-def sandbox_row(row: dict[str, Any]) -> dict[str, Any]:
-    """Remove the annotation kubectl.kubernetes.io/last-applied-configuration from a sandbox row: the pod
-    annotations of the runtime have it, and it can hold an env value.
-
-    Returns:
-        The row, with the other annotations.
-
-    Raises:
-        Nothing."""
-    annotations = {k: v for k, v in row.get("annotations", {}).items() if k != LAST_APPLIED}
-    return dict(row, annotations=annotations)
-
-
-def service_row(found: ServiceEndpoints) -> dict[str, Any]:
-    """Get the fields of a Service and its endpoints as a paged answer: scalar context fields and items.
-
-    Returns:
-        namespace, name, type, cluster_ip, ports (text: "name port/protocol->target, ...", with ":node port"),
-        selector (text: "key=value,..."), and items: the endpoints.
-
-    Raises:
-        Nothing."""
-    ports = ", ".join(
-        f"{p.name + ' ' if p.name else ''}{p.port}/{p.protocol}->{p.target_port}"
-        + (f":{p.node_port}" if p.node_port is not None else "")
-        for p in found.ports
-    )
-    return {
-        "namespace": found.namespace,
-        "name": found.name,
-        "type": found.type,
-        "cluster_ip": found.cluster_ip,
-        "ports": ports,
-        "selector": ",".join(f"{k}={v}" for k, v in found.selector.items()),
-        "items": as_dicts(found.endpoints),
-    }
-
-
-def top_node_row(api: Platform, n: K8sNode) -> dict[str, Any]:
-    """Get the use of the CPU and the memory of a node, and its percent of the allocatable values.
-
-    Returns:
-        node, cpu_cores, memory_bytes, cpu_percent and memory_percent. If the kubelet does not answer, or the
-        node is gone from the API: the values are null, and error tells the cause.
-
-    Raises:
-        Nothing: a ktest_api.Error of the node goes into error."""
-    try:
-        usage: NodeUsage | None = api.k8s.usage(n.name)
-    except Error as e:
-        usage, error = None, str(e)
-    else:
-        error = None if usage is not None else "the node is not in the API now"
-    cpu = usage.cpu_cores if usage is not None else None
-    memory = usage.memory_bytes if usage is not None else None
-    row: dict[str, Any] = {
-        "node": n.name,
-        "cpu_cores": round(cpu, 3) if cpu is not None else None,
-        "memory_bytes": memory,
-        "cpu_percent": percent(cpu, quantity(n.allocatable.get("cpu"))),
-        "memory_percent": percent(memory, quantity(n.allocatable.get("memory"))),
-    }
-    return dict(row, error=error) if error else row
-
-
-def api_row(row: dict[str, Any], raw: dict[str, Any] | None) -> dict[str, Any]:
-    """Add the API object of a row as raw, with the values removed as in k8s_get.
-
-    Returns:
-        The row with raw, or the row as it is if raw is None.
-
-    Raises:
-        Nothing."""
-    return row if raw is None else dict(row, raw=redact(raw))
-
-
-def event_row(e: Event) -> dict[str, Any]:
-    """Get the fields of an event that tell what happened.
-
-    Returns:
-        The time, the type, the reason, the object, the message and the count. raw: the API object, if
-        the event has it (raw=True).
-
-    Raises:
-        Nothing."""
-    row = {
-        "time": e.time,
-        "type": e.type,
-        "reason": e.reason,
-        "object": f"{e.kind}/{e.namespace}/{e.name}",
-        "message": e.message,
-        "count": e.count,
-    }
-    return api_row(row, e.raw)
-
-
-def workload_row(w: Workload) -> dict[str, Any]:
-    """Make the row of a workload for k8s_workloads. Returns the row. Raises nothing."""
-    return {
-        "kind": w.kind,
-        "namespace": w.namespace,
-        "name": w.name,
-        "desired": w.desired,
-        "ready": w.ready,
-        "updated": w.updated,
-        "available": w.available,
-        "rolled_out": w.rolled_out,
-        "node_selector": w.node_selector,
-    }
-
-
-def apt_row(e: deb.AptEvent) -> dict[str, Any]:
-    """Make the row of an apt event for node_apt_history: the times as "YYYY-MM-DD HH:MM:SS" (the local time
-    of the node). Returns the row. Raises nothing."""
-    return {
-        "start": e.start.isoformat(sep=" "),
-        "end": e.end.isoformat(sep=" ") if e.end is not None else None,
-        "commandline": e.commandline,
-        "requested_by": e.requested_by,
-        "error": e.error,
-        "changes": as_dicts(e.changes),
-    }
-
-
-def local_time(text: str) -> datetime.datetime:
-    """Read a local time of a node, for example "2026-12-01 10:00:00" or "2026-12-01".
-
-    Returns:
-        The datetime, without a time zone.
-
-    Raises:
-        ToolError: the text is not an ISO 8601 date or time, or it has a time zone."""
-    try:
-        found = datetime.datetime.fromisoformat(text)
-    except ValueError as e:
-        raise ToolError(f"since {text[:40]!r} is not a time such as 2026-12-01 10:00:00") from e
-    if found.tzinfo is not None:
-        raise ToolError("since must be the local time of the node, without a time zone")
-    return found
-
-
-def node_row(n: K8sNode) -> dict[str, Any]:
-    """Get the fields of a Node object that tell its health, from the typed fields of K8sNode.
-
-    Returns:
-        The name, the conditions, unschedulable, the taints, allocatable and the versions. A missing
-        field gives "", [] or {}. raw: the API object with the values removed as in k8s_get, if n has it
-        (raw=True).
-
-    Raises:
-        Nothing."""
-    row = {
-        "name": n.name,
-        "conditions": [{"type": kind, **plain(c)} for kind, c in n.conditions.items()],
-        "unschedulable": n.unschedulable,
-        "taints": as_dicts(n.taints),
-        "allocatable": n.allocatable,
-        "kubelet": n.kubelet_version,
-        "kernel": n.kernel_version,
-        "os": n.os_image,
-        "runtime": n.container_runtime,
-    }
-    return api_row(row, n.raw)
-
-
-INSTRUCTIONS = """Read-only tools for the nodes and the Kubernetes cluster of a site. Start with nodes.
-- Services, their state and their start order: node_units (the times are seconds since the boot).
-- Processes, their state and command line: node_processes.
-- Logs: node_journal for systemd units, kernel=true for the kernel (dmesg), boot=-1 for the boot before;
-  k8s_logs for a pod, previous=true for the container before a restart. A search in a log (k8s_logs,
-  node_container_logs, node_journal): match, and since/until; context gives the lines around a match.
-- First checks: k8s_nodes and k8s_events for the cluster; node_kernel_problems, node_journal_boots, node_resources,
-  node_filesystems and node_certificates for a node. Times are Unix seconds unless a tool tells else.
-- Network: node_interfaces, node_link (one interface, VXLAN settings), node_routes, node_route_rules, node_sockets,
-  node_neighbors, node_fdb (VXLAN and bridge FDB), node_iptables_chains, then node_iptables for the rules of a chain;
-  node_nftables_chains, then node_nftables for nftables. Drops and errors of an interface: node_link_stats.
-  NICs, drivers and firmware: node_devices.
-- The host: node_facts (OS, kernel, CPUs, memory, uptime, clock sync), node_kernel_cmdline, node_packages, and
-  node_apt_history (what apt installed, upgraded or removed, and when).
-- Containers without the API: node_containers, node_container_logs (the ID of node_containers), node_sandboxes,
-  node_images.
-- Resource use: k8s_top_nodes and k8s_top_pods (from the kubelet, no metrics-server needed).
-- The API server: k8s_health (readyz and livez checks). The kubelet of a node: k8s_kubelet_config.
-- Rollouts and where the pods can run: k8s_workloads (node_selector), k8s_pods (owner, node_selector, tolerations).
-- A Service and its endpoints: k8s_service_endpoints.
-- One systemd unit: node_unit. The kernel: node_conntrack (a full table drops packets), node_modules,
-  node_sysctls (the values of sysctls; node_file also reads one).
-- Probes (only in the profile diagnose): pod_probe (reachability, loss, round trip, MTU) and pod_path (the
-  interface out and the interfaces where the packets arrive) between two pods. pod_dns: one DNS query from a pod.
-- Objects: k8s_pods, k8s_get, k8s_list (a fixed list of kinds, no Secrets; env values and ConfigMap data are
-  removed). Files and sysctls: node_file (in the paths of the profile).
-- CI: ci_builds gives the builds of a Concourse job, ci_build_log the log of a build, if the server has a Concourse.
-Answers:
-- An answer is null ("not there"), a small object, or an object with items (a list) or text (a str).
-- A large answer comes in pages. A page has count, page, pages, cursor, truncated, hint and fetched_at,
-  and one slice of items or text. Read hint first: narrow the filters, or call result_page(cursor, page).
-- The logs, the journal, the kernel problems and the events start on the last page: the newest data.
-- truncated: true tells that the source has more data than the answer. The hint tells what to do.
-- A cursor lives in this server process until newer answers push it out. Then call the tool again."""
-
-
-def nft_chain_row(c: NftChain) -> dict[str, Any]:
-    """The row of an nftables chain for node_nftables_chains: the chain is "chain", as in node_iptables_chains.
-
-    Returns:
-        family, table, chain, type, hook, priority, policy and rule_count.
-
-    Raises:
-        Nothing."""
-    return {
-        "family": c.family,
-        "table": c.table,
-        "chain": c.name,
-        "type": c.type,
-        "hook": c.hook,
-        "priority": c.priority,
-        "policy": c.policy,
-        "rule_count": c.rule_count,
-    }
-
-
-def nft_rule_row(r: NftRule) -> dict[str, Any]:
-    """The row of an nftables rule for node_nftables, without the chain that the answer tells once.
-
-    Returns:
-        handle, expr, packets, bytes and comment.
-
-    Raises:
-        Nothing."""
-    return {"handle": r.handle, "expr": r.expr, "packets": r.packets, "bytes": r.bytes, "comment": r.comment}
-
-
-def tool_names(cls: type) -> list[str]:
-    """Get the names of the tools of a tool class: its public methods.
-
-    Returns:
-        The names, in the order of the class.
-
-    Raises:
-        Nothing."""
-    return [name for name in vars(cls) if not name.startswith("_")]

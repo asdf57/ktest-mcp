@@ -28,18 +28,18 @@ from typing import get_args
 
 from ktest_api import Limits
 
-from .probe import ProbeTools
 from .redact import ReadKind
-from .tools import ReadTools
+from .tools.probe import ProbeTools
+from .tools.read import ReadTools
 
 
 @dataclasses.dataclass(frozen=True)
 class Bounds:
     """The most data of one tool call. A tool gives the value to ktest-api as the size parameter of the call.
-    An argument of the agent can ask for less, never for more: bound() in tools.py. The server applies
+    An argument of the agent can ask for less, never for more: bound() in tools/common.py. The server applies
     page_bytes, object_bytes and cache_bytes to each answer (pages.py).
 
-    The other constants (AUDIT_VALUE in server.py, MTU_MIN and MTU_MAX in probe.py) are not sizes of an
+    The other constants (AUDIT_VALUE in server.py, MTU_MIN and MTU_MAX in tools/probe.py) are not sizes of an
     answer, so they are not in Bounds."""
 
     list_items: int  # k8s_list, k8s_pods, k8s_nodes, k8s_events: the first objects (limit)

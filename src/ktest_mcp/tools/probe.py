@@ -16,10 +16,11 @@ tests/test_no_probe.py checks that the read tools send no probe."""
 
 from typing import Any, Literal
 
-from ktest_api import Platform, Pod, ProbeResult, net
+from ktest_api import Platform, Pod, net
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .tools import ask, plain
+from .common import ask, plain
+from .rows import probe_row
 
 # The tools of ProbeTools, and the arguments of each that name a pod: (namespace, pod). The server takes the
 # locks of the nodes of these pods.
@@ -171,23 +172,3 @@ def probe_nodes(api: Platform, tool: str, arguments: dict[str, Any]) -> list[str
         if node is not None:
             names.add(node.name)
     return sorted(names)
-
-
-def probe_row(source: Pod, target: Pod, address: str, result: ProbeResult) -> dict[str, Any]:
-    """Get the fields of a probe: the two pods and their nodes, the address, and the measurement.
-
-    Returns:
-        from, from_node, to, to_node, address, loss_percent, and the fields of the ProbeResult.
-
-    Raises:
-        Nothing."""
-    loss = 100.0 * (result.sent - result.received) / result.sent if result.sent else 100.0
-    return {
-        "from": source.label,
-        "from_node": source.node,
-        "to": target.label,
-        "to_node": target.node,
-        "address": address,
-        "loss_percent": loss,
-        **plain(result),
-    }
