@@ -16,7 +16,7 @@ outcomes, and does not judge them.
 
 The protocol cases (redteam_client.py) also run against the site. The case "cancel" needs KTEST_REDTEAM_FIFO=1.
 
-The test reads the nodes with ktest-api itself: the mounts (/proc/self/mountinfo) and the processes. With
+The test reads the nodes with ktest-api itself: the mounts (node.mounts()) and the processes. With
 KTEST_REDTEAM_FIFO=1 it also runs mkfifo and rm under sudo."""
 
 import contextlib
@@ -85,8 +85,8 @@ def mounts(node: ktest_api.Node) -> tuple[int, int]:
 
     Raises:
         ktest_api.Error: the node cannot be read."""
-    lines = node.run(["cat", "/proc/self/mountinfo"]).stdout.splitlines()
-    return len(lines), sum(" binfmt_misc " in line for line in lines)
+    found = node.mounts()
+    return len(found), sum(m.fstype == "binfmt_misc" for m in found)
 
 
 def outcome_error(case: Case, kind: str, text: str) -> str | None:

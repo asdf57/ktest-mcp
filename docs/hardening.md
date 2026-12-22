@@ -385,7 +385,7 @@ Against a lab:
 - Use only the profile `read`. The test always starts the server with `--profile read`.
 - Do not set `KTEST_REDTEAM_FIFO`.
 - Set `KTEST_REDTEAM_KNOWN_HOSTS` if the lab checks the host keys.
-- The mount check reads `/proc/self/mountinfo`. Pods that start or stop during the test change the count.
+- The mount check reads `node.mounts()` (`/proc/self/mountinfo`). Pods that start or stop during the test change the count.
 
 ## Only the public API
 
