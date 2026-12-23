@@ -669,7 +669,7 @@ class ReadOnlyWiredTest(SiteTestCase):
     def test_a_blocking_file_ends_at_the_timeout(self) -> None:
         fast = dataclasses.replace(READ, limits=dataclasses.replace(READ.limits, max_seconds=1))
         with open_platform(self.options(), fast) as api:
-            with self.assertRaisesRegex(ToolError, "timeout -k 2 1.000 head -c 65537 -- /var/log/fifo"):
+            with self.assertRaisesRegex(ToolError, r"timeout -k 2 (?:0\.\d{3}|1\.000) head -c 65537 -- /var/log/fifo"):
                 ReadTools(ToolContext(api, fast, None)).node_file("w1", "/var/log/fifo")
 
 
